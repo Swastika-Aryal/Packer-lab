@@ -1,2 +1,2 @@
 # Packer-lab
-ands-on Packer lab for building custom Azure VM images.
+Hands-on Packer lab for building custom Azure VM images.
