@@ -7,7 +7,7 @@ output "vm_public_ip" {
 }
 
 output "website_url" {
-  value = "http://${azurerm_public_ip.vm_ip.ip_address}"
+  value = "https://swastika.packer.startsml.com"
 }
 
 output "packer_image_id" {

@@ -46,6 +46,18 @@ resource "azurerm_network_security_group" "vm_nsg" {
     destination_address_prefix = "*"
   }
 
+  security_rule {
+    name                       = "Allow-HTTPS"
+    priority                   = 105
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
   # Allow SSH only from your public IP
   security_rule {
     name                       = "Allow-SSH"
@@ -107,4 +119,11 @@ resource "azurerm_linux_virtual_machine" "vm" {
   source_image_id = data.azurerm_image.packer_image.id
 
   disable_password_authentication = true
+  connection {
+  type        = "ssh"
+  host        = azurerm_public_ip.vm_ip.ip_address
+  user        = var.admin_username
+  private_key = file(var.ssh_private_key_path)
+  timeout     = "5m"
+}
 }

@@ -1,0 +1,33 @@
+
+certificates/
+01-basics/files/server.key
+01-basics/files/server.crt
+
+# Terraform working directories
+02-terraform/.terraform/
+
+# Terraform state files
+02-terraform/*.tfstate
+02-terraform/*.tfstate.*
+02-terraform/*.tfstate.backup
+
+# Terraform variable files
+02-terraform/*.tfvars
+02-terraform/*.tfvars.json
+!02-terraform/*.tfvars.example
+!02-terraform/*.tfvars.example.json
+
+# Terraform plans and logs
+02-terraform/*.tfplan
+02-terraform/*.plan
+02-terraform/crash.*.log
+
+# Terraform override files
+02-terraform/override.tf
+02-terraform/override.tf.json
+02-terraform/*_override.tf
+02-terraform/*_override.tf.json
+
+# Terraform CLI credentials
+.terraformrc
+terraform.rc
