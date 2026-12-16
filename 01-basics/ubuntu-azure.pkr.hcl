@@ -48,37 +48,35 @@ build {
     execute_command = "chmod +x {{ .Path }}; sudo /bin/bash {{ .Path }}"
   }
 
-  # Copy server certificate
-  provisioner "file" {
-    source      = "files/server.crt"
-    destination = "/tmp/server.crt"
-  }
-
-  # Copy server private key
-  provisioner "file" {
-    source      = "files/server.key"
-    destination = "/tmp/server.key"
-  }
-
   # Copy Nginx TLS configuration
   provisioner "file" {
     source      = "files/nginx-tls.conf"
     destination = "/tmp/nginx-tls.conf"
   }
 
+  provisioner "file" {
+    source      = "scripts/generate-certs.sh"
+    destination = "/tmp/generate-certs.sh"
+  }
+
+
   # Configure TLS inside the image
+
+  # Install Nginx TLS configuration and prepare certificate script
+
+  # Install Nginx configuration and permanently store certificate script
   provisioner "shell" {
     inline = [
       "sudo mkdir -p /etc/nginx/ssl",
-      "sudo install -o root -g root -m 644 /tmp/server.crt /etc/nginx/ssl/server.crt",
-      "sudo install -o root -g root -m 600 /tmp/server.key /etc/nginx/ssl/server.key",
+      "sudo mkdir -p /usr/local/sbin",
       "sudo install -o root -g root -m 644 /tmp/nginx-tls.conf /etc/nginx/sites-available/swastika",
+      "sudo install -o root -g root -m 755 /tmp/generate-certs.sh /usr/local/sbin/generate-certs.sh",
       "sudo rm -f /etc/nginx/sites-enabled/default",
-      "sudo ln -sfn /etc/nginx/sites-available/swastika /etc/nginx/sites-enabled/swastika",
-      "sudo nginx -t",
-      "sudo systemctl enable nginx",
-      "sudo systemctl restart nginx",
-      "sudo rm -f /tmp/server.crt /tmp/server.key /tmp/nginx-tls.conf"
+      "sudo rm -f /etc/nginx/sites-enabled/swastika",
+      "sudo systemctl disable nginx",
+      "sudo rm -f /tmp/nginx-tls.conf /tmp/generate-certs.sh"
     ]
   }
+
+
 }

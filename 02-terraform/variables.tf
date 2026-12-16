@@ -60,3 +60,6 @@ variable "subnet_name" {
   type        = string
   default     = "snet-packer-build"
 }
+variable "website_hostname" {
+  type = string
+}

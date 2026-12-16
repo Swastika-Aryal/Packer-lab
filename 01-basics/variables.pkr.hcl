@@ -14,7 +14,7 @@ variable "location" {
 variable "managed_image_name" {
   type        = string
   description = "Name of the custom image"
-  default     = "img-ubuntu-nginx-v1"
+  default     = "img-ubuntu-nginx-v2"
 }
 
 variable "vm_size" {

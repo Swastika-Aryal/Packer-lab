@@ -117,13 +117,19 @@ resource "azurerm_linux_virtual_machine" "vm" {
   }
 
   source_image_id = data.azurerm_image.packer_image.id
+  custom_data = base64encode(<<-EOF
+    #cloud-config
+    runcmd:
+      - [bash, /usr/local/sbin/generate-certs.sh, "${var.website_hostname}"]
+  EOF
+  )
 
   disable_password_authentication = true
   connection {
-  type        = "ssh"
-  host        = azurerm_public_ip.vm_ip.ip_address
-  user        = var.admin_username
-  private_key = file(var.ssh_private_key_path)
-  timeout     = "5m"
-}
+    type        = "ssh"
+    host        = azurerm_public_ip.vm_ip.ip_address
+    user        = var.admin_username
+    private_key = file(var.ssh_private_key_path)
+    timeout     = "5m"
+  }
 }

@@ -1,9 +1,12 @@
+
 #!/bin/bash
 set -euxo pipefail
 
+# Install Nginx and OpenSSL
 apt-get update
-apt-get install -y nginx
+apt-get install -y nginx openssl
 
+# Create website
 cat > /var/www/html/index.html <<'EOF'
 <!DOCTYPE html>
 <html>
@@ -18,9 +21,4 @@ cat > /var/www/html/index.html <<'EOF'
 </html>
 EOF
 
-systemctl enable nginx
-systemctl restart nginx
-
 nginx -v
-systemctl is-active nginx
-curl http://localhost
