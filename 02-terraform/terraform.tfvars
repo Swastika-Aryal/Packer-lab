@@ -4,7 +4,7 @@ location            = "eastus"
 resource_group_name = "rg-packer-build"
 
 # Use the exact managed image name from Packer
-image_name = "img-ubuntu-nginx-v2"
+image_name = "img-ubuntu-nginx-generalized"
 
 vm_name = "vm-packer-nginx"
 vm_size = "Standard_B1s"
