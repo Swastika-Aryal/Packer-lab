@@ -1,16 +1,26 @@
 
 #!/bin/bash
-set -euxo pipefail
+
+set -Eeuo pipefail
+
+echo "Starting Nginx installation..."
+
+# Update package repositories
+apt-get update
 
 # Install Nginx and OpenSSL
-apt-get update
-apt-get install -y nginx openssl
+DEBIAN_FRONTEND=noninteractive apt-get install -y nginx openssl
+
+# Create website directory
+mkdir -p /var/www/html
 
 # Create website
 cat > /var/www/html/index.html <<'EOF'
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Packer TLS Lab</title>
 </head>
 <body>
@@ -21,4 +31,13 @@ cat > /var/www/html/index.html <<'EOF'
 </html>
 EOF
 
+# Verify Nginx installation
 nginx -v
+
+# Verify OpenSSL installation
+openssl version
+
+# Verify website file
+test -s /var/www/html/index.html
+
+echo "Nginx installation and website creation completed successfully."
