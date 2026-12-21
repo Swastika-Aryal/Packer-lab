@@ -83,97 +83,97 @@ jobs:
         working-directory: ${{ env.TERRAFORM_DIR }}
         run: terraform validate
 
-  build-and-deploy:
-    name: Build Image and Deploy VM
-    needs: validate
+  # build-and-deploy:
+  #   name: Build Image and Deploy VM
+  #   needs: validate
 
-    if: github.event_name != 'pull_request'
+  #   if: github.event_name != 'pull_request'
 
-    runs-on: ubuntu-latest
+  #   runs-on: ubuntu-latest
 
-    environment: azure-deploy
+  #   environment: azure-deploy
 
-    env:
-      ARM_USE_OIDC: "true"
-      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  #   env:
+  #     ARM_USE_OIDC: "true"
+  #     ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  #     ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  #     ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+  #   steps:
+  #     - name: Checkout repository
+  #       uses: actions/checkout@v4
 
-      - name: Azure Login using OIDC
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  #     - name: Azure Login using OIDC
+  #       uses: azure/login@v2
+  #       with:
+  #         client-id: ${{ secrets.AZURE_CLIENT_ID }}
+  #         tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+  #         subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Install Packer
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnupg software-properties-common
+  #     - name: Install Packer
+  #       run: |
+  #         sudo apt-get update
+  #         sudo apt-get install -y gnupg software-properties-common
 
-          wget -O- https://apt.releases.hashicorp.com/gpg \
-            | gpg --dearmor \
-            | sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg > /dev/null
+  #         wget -O- https://apt.releases.hashicorp.com/gpg \
+  #           | gpg --dearmor \
+  #           | sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg > /dev/null
 
-          echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
-            | sudo tee /etc/apt/sources.list.d/hashicorp.list
+  #         echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
+  #           | sudo tee /etc/apt/sources.list.d/hashicorp.list
 
-          sudo apt-get update
-          sudo apt-get install -y packer
+  #         sudo apt-get update
+  #         sudo apt-get install -y packer
 
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TERRAFORM_VERSION }}
-          terraform_wrapper: false
+  #     - name: Set up Terraform
+  #       uses: hashicorp/setup-terraform@v3
+  #       with:
+  #         terraform_version: ${{ env.TERRAFORM_VERSION }}
+  #         terraform_wrapper: false
 
-      - name: Initialize Packer
-        working-directory: ${{ env.PACKER_DIR }}
-        run: packer init .
+  #     - name: Initialize Packer
+  #       working-directory: ${{ env.PACKER_DIR }}
+  #       run: packer init .
 
-      - name: Build generalized Ubuntu image
-        working-directory: ${{ env.PACKER_DIR }}
-        run: |
-          packer build \
-            -var-file="ubuntu-dev.pkrvars.hcl" .
+  #     - name: Build generalized Ubuntu image
+  #       working-directory: ${{ env.PACKER_DIR }}
+  #       run: |
+  #         packer build \
+  #           -var-file="ubuntu-dev.pkrvars.hcl" .
 
-      - name: Get generated Azure image ID
-        working-directory: ${{ env.PACKER_DIR }}
-        run: |
-          IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
-          RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
+  #     - name: Get generated Azure image ID
+  #       working-directory: ${{ env.PACKER_DIR }}
+  #       run: |
+  #         IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
+  #         RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
 
-          IMAGE_ID=$(az image show \
-            --resource-group "$RESOURCE_GROUP" \
-            --name "$IMAGE_NAME" \
-            --query id \
-            --output tsv)
+  #         IMAGE_ID=$(az image show \
+  #           --resource-group "$RESOURCE_GROUP" \
+  #           --name "$IMAGE_NAME" \
+  #           --query id \
+  #           --output tsv)
 
-          if [ -z "$IMAGE_ID" ]; then
-            echo "Managed image was not found."
-            exit 1
-          fi
+  #         if [ -z "$IMAGE_ID" ]; then
+  #           echo "Managed image was not found."
+  #           exit 1
+  #         fi
 
-          echo "TF_VAR_packer_image_id=$IMAGE_ID" >> "$GITHUB_ENV"
+  #         echo "TF_VAR_packer_image_id=$IMAGE_ID" >> "$GITHUB_ENV"
 
-          echo "Generated image: $IMAGE_NAME"
-          echo "Image ID retrieved successfully."
+  #         echo "Generated image: $IMAGE_NAME"
+  #         echo "Image ID retrieved successfully."
 
-      - name: Initialize Terraform
-        working-directory: ${{ env.TERRAFORM_DIR }}
-        run: terraform init
+  #     - name: Initialize Terraform
+  #       working-directory: ${{ env.TERRAFORM_DIR }}
+  #       run: terraform init
 
-      - name: Terraform Plan
-        working-directory: ${{ env.TERRAFORM_DIR }}
-        run: |
-          terraform plan \
-            -var-file="terraform.tfvars" \
-            -out=tfplan
+  #     - name: Terraform Plan
+  #       working-directory: ${{ env.TERRAFORM_DIR }}
+  #       run: |
+  #         terraform plan \
+  #           -var-file="terraform.tfvars" \
+  #           -out=tfplan
 
-      - name: Terraform Apply
-        working-directory: ${{ env.TERRAFORM_DIR }}
-        run: terraform apply -auto-approve tfplan
+  #     - name: Terraform Apply
+  #       working-directory: ${{ env.TERRAFORM_DIR }}
+  #       run: terraform apply -auto-approve tfplan
