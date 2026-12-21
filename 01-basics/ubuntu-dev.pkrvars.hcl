@@ -10,8 +10,8 @@ image_offer     = "ubuntu-24_04-lts"
 image_sku       = "server"
 image_version   = "latest"
 
-virtual_network_name                = "vnet-packer-build"
-virtual_network_subnet_name         = "snet-packer-build"
+virtual_network_name                   = "vnet-packer-build"
+virtual_network_subnet_name            = "snet-packer-build"
 private_virtual_network_with_public_ip = true
 
 ssh_username = "packer"

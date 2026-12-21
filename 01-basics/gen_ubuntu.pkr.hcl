@@ -13,7 +13,7 @@ source "azure-arm" "ubuntu" {
 
   # Azure build configuration
   build_resource_group_name = var.resource_group_name
-  location                  = var.location
+  #location                  = var.location
   vm_size                   = var.vm_size
 
   # Ubuntu Marketplace image
