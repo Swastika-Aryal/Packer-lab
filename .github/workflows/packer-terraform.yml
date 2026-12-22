@@ -2,6 +2,12 @@ name: Verify Azure OIDC
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - FLSHP-71-pkr-image
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
