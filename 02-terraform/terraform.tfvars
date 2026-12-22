@@ -11,9 +11,6 @@ vm_size = "Standard_B1s"
 
 admin_username = "azureuser"
 
-# Windows PowerShell path to your public SSH key
-ssh_public_key_path = "C:/Users/user/.ssh/id_ed25519.pub"
-
 # Your public IP followed by /32
 admin_source_ip = "27.34.65.240/32"
 

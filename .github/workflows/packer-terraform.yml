@@ -79,8 +79,8 @@ jobs:
           SSH_PUBLIC_KEY_FILE="$RUNNER_TEMP/azure-ssh.pub"
           printf '%s\n' "$AZURE_SSH_PUBLIC_KEY" > "$SSH_PUBLIC_KEY_FILE"
           ssh-keygen -l -f "$SSH_PUBLIC_KEY_FILE"
-          export TF_VAR_ssh_public_key_path="$SSH_PUBLIC_KEY_FILE"
 
           terraform apply \
             -auto-approve \
-            -var-file="terraform.tfvars"
+            -var-file="terraform.tfvars" \
+            -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}"
