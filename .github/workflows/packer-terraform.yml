@@ -1,25 +1,38 @@
-name: Verify Azure OIDC
+name: Build Packer Image and Deploy Terraform VM
 
 on:
   workflow_dispatch:
   push:
     branches:
       - FLSHP-71-pkr-image
-  pull_request:
-    branches:
-      - main
 
 permissions:
   contents: read
   id-token: write
 
+env:
+  PACKER_VERSION: "1.16.3"
+  TERRAFORM_VERSION: "1.14.6"
+  PACKER_DIR: "01-basics"
+  TERRAFORM_DIR: "02-terraform"
+
 jobs:
-  verify-azure-oidc:
-    name: Verify Azure OIDC
+  build-and-deploy:
+    name: Build Image and Deploy VM
     runs-on: ubuntu-latest
     environment: azure-deploy
 
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Azure Login using OIDC
         uses: azure/login@v2
         with:
@@ -27,13 +40,47 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Verify Azure CLI authentication
-        run: |
-          az account show \
-            --query "{subscriptionId:id,subscriptionName:name,tenantId:tenantId,user:user.name}" \
-            --output json
+      - name: Set up Packer
+        uses: hashicorp/setup-packer@main
+        with:
+          version: ${{ env.PACKER_VERSION }}
 
-          az account get-access-token \
-            --resource https://management.azure.com/ \
-            --query "{expiresOn:expiresOn,tokenType:tokenType}" \
-            --output json
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Initialize Packer
+        working-directory: ${{ env.PACKER_DIR }}
+        run: packer init .
+
+      - name: Build Packer image
+        working-directory: ${{ env.PACKER_DIR }}
+        run: packer build -color=false -var-file="ubuntu-dev.pkrvars.hcl" .
+
+      - name: Initialize Terraform
+        working-directory: ${{ env.TERRAFORM_DIR }}
+        run: terraform init -backend=false
+
+      - name: Terraform Apply
+        working-directory: ${{ env.TERRAFORM_DIR }}
+        env:
+          AZURE_SSH_PUBLIC_KEY: ${{ secrets.AZURE_SSH_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${AZURE_SSH_PUBLIC_KEY:-}" ]; then
+            echo "AZURE_SSH_PUBLIC_KEY is not available to this job."
+            echo "Configure it in the azure-deploy environment and rerun."
+            exit 1
+          fi
+
+          SSH_PUBLIC_KEY_FILE="$RUNNER_TEMP/azure-ssh.pub"
+          printf '%s\n' "$AZURE_SSH_PUBLIC_KEY" > "$SSH_PUBLIC_KEY_FILE"
+          ssh-keygen -l -f "$SSH_PUBLIC_KEY_FILE"
+          export TF_VAR_ssh_public_key_path="$SSH_PUBLIC_KEY_FILE"
+
+          terraform apply \
+            -auto-approve \
+            -var-file="terraform.tfvars"

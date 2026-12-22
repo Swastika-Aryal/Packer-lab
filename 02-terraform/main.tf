@@ -125,11 +125,4 @@ resource "azurerm_linux_virtual_machine" "vm" {
   )
 
   disable_password_authentication = true
-  connection {
-    type        = "ssh"
-    host        = azurerm_public_ip.vm_ip.ip_address
-    user        = var.admin_username
-    private_key = file(var.ssh_private_key_path)
-    timeout     = "5m"
-  }
 }
