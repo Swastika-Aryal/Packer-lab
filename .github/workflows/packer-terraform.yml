@@ -117,12 +117,12 @@ jobs:
 
       - name: Initialize Packer
         working-directory: ${{ env.PACKER_DIR }}
-        if: steps.packer_changes.outputs.changed == 'true' && steps.existing_image.outputs.exists == 'false'
+        if: steps.existing_image.outputs.exists == 'false'
         run: packer init .
 
       - name: Build Packer image
         working-directory: ${{ env.PACKER_DIR }}
-        if: steps.packer_changes.outputs.changed == 'true' && steps.existing_image.outputs.exists == 'false'
+        if: steps.existing_image.outputs.exists == 'false'
         run: packer build -color=false -var-file="ubuntu-dev.pkrvars.hcl" .
 
       - name: Initialize Terraform

@@ -15,3 +15,4 @@ virtual_network_subnet_name            = "snet-packer-build"
 private_virtual_network_with_public_ip = false
 
 ssh_username = "packer"
+
