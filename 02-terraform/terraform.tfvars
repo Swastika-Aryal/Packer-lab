@@ -9,7 +9,8 @@ image_name = "img-ubuntu-nginx-generalized"
 vm_name = "vm-packer-nginx"
 vm_size = "Standard_B1s"
 
-admin_username = "azureuser"
+admin_username      = "azureuser"
+ssh_public_key_path = "C:/Users/user/.ssh/id_ed25519.pub"
 
 # Your public IP followed by /32
 admin_source_ip = "27.34.65.240/32"

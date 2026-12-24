@@ -12,6 +12,7 @@ This repository demonstrates an Azure lab that uses Packer to create a custom Ub
   - `scripts/generate-certs.sh` - creates a lab CA and server certificate and configures the TLS site.
   - `files/nginx-tls.conf` - Nginx HTTP-to-HTTPS and TLS configuration.
 - `02-terraform/` - Terraform configuration for the Azure VM.
+- `03-self-hosted-runner/` - Terraform configuration for a GitHub Actions self-hosted runner in the existing Packer resource group, VNet, and subnet.
 - `certificates/` - generated or sample certificates for the lab.
 - `ubuntu-azure.pkr.hcl` - an additional top-level Packer configuration; run/maintain it separately from `01-basics/gen_ubuntu.pkr.hcl`.
 
@@ -91,23 +92,6 @@ website_hostname    = "swastika.packer.startsml.com"
 
 Do not commit real subscription IDs, private keys, or environment-specific public IPs.
 
-### Terraform SSH private-key configuration
-
-`02-terraform/main.tf` currently references `var.ssh_private_key_path` for the optional SSH connection block, but `ssh_private_key_path` is not declared in `02-terraform/variables.tf` or `terraform.tfvars`. Add the matching variable and value before applying if the connection block is used:
-
-```hcl
-# variables.tf
-variable "ssh_private_key_path" {
-  description = "Path to your SSH private key"
-  type        = string
-}
-```
-
-```hcl
-# terraform.tfvars
-ssh_private_key_path = "C:/path/to/your/id_ed25519"
-```
-
 ## 3. Deploy the VM
 
 The VM is created from the Packer managed image and receives `website_hostname` through cloud-init. The included certificate script generates certificates and configures Nginx for the requested hostname.
@@ -121,6 +105,23 @@ terraform apply -var-file="terraform.tfvars"
 ```
 
 After apply, Terraform outputs the VM name, public IP, Packer image ID, and a website URL. DNS for `swastika.packer.startsml.com` must resolve to the VM public IP; the VM NSG allows HTTP (80) and HTTPS (443), and SSH (22) only from `admin_source_ip`.
+
+## 4. Deploy the GitHub Actions self-hosted runner
+
+The configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build`, `vnet-packer-build`, and `snet-packer-build`; it does not create a runner-specific VNet or subnet.
+
+Create a GitHub PAT with repository administration/runner registration permission and set it through the environment (do not commit it). This test configuration passes the PAT into VM cloud-init and Terraform state:
+
+```powershell
+cd ../03-self-hosted-runner
+Copy-Item terraform.tfvars.example terraform.tfvars
+# Update terraform.tfvars for your subscription, SSH key, and source IP.
+$env:TF_VAR_github_pat = "<github-pat>"
+terraform init
+terraform validate
+terraform plan -var-file="terraform.tfvars"
+terraform apply -var-file="terraform.tfvars"
+```
 
 ## Cleanup
 
@@ -141,5 +142,4 @@ The VM certificate script creates a lab root CA and a server certificate signed 
 
 - `01-basics/files/nginx-tls.conf` contains the fixed hostname `swastika.packer.startsml.com`.
 - `01-basics/gen_ubuntu.pkr.hcl` installs that file as `/etc/nginx/sites-available/packer-site`, while `generate-certs.sh` replaces the placeholder and enables `/etc/nginx/sites-available/swastika`. The repository's top-level `ubuntu-azure.pkr.hcl` installs the file as `swastika`. Review these paths and names so they match before relying on the certificate script as part of an image build.
-- `02-terraform/outputs.tf` has a hard-coded `https://swastika.packer.startsml.com` output and should be updated to derive the value from `var.website_hostname` if you use a different hostname.
-- `02-terraform/main.tf` references `ssh_private_key_path`, which is not currently declared in `variables.tf`; resolve that mismatch as described above.
+- The test runner configuration passes the PAT through VM custom data and Terraform state. Use a dedicated, least-privilege token and protect Terraform state. GitHub Actions secrets are not available to VM bootstrap unless a workflow or other trusted automation explicitly retrieves and sends them.

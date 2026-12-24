@@ -19,7 +19,11 @@ env:
 jobs:
   build-and-deploy:
     name: Build Image and Deploy VM
-    runs-on: ubuntu-latest
+    runs-on:
+      - self-hosted
+      - Linux
+      - X64
+      - packer-private
     environment: azure-deploy
 
     env:
