@@ -43,28 +43,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="/usr/bin:/usr/local/bin:${PATH:-}"
 
-          if command -v az >/dev/null 2>&1; then
-            az version --output json
-            exit 0
-          fi
-
-          if ! command -v sudo >/dev/null 2>&1 || ! sudo -n true 2>/dev/null; then
-            echo "Azure CLI is missing and the runner account cannot run passwordless sudo."
-            echo "Install azure-cli on the runner VM (or grant it passwordless sudo for CLI installation), then rerun."
+          if [ ! -x /usr/bin/az ] && ! command -v az >/dev/null 2>&1; then
+            echo "Azure CLI is missing from this runner."
+            echo "Install azure-cli through VM bootstrap or Azure VM Run Command, then rerun."
             exit 1
           fi
 
-          sudo apt-get update
-          sudo apt-get install -y ca-certificates curl apt-transport-https gnupg lsb-release
-          sudo install -m 0755 -d /etc/apt/keyrings
-          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc |
-            gpg --dearmor | sudo tee /etc/apt/keyrings/microsoft.gpg >/dev/null
-          sudo chmod a+r /etc/apt/keyrings/microsoft.gpg
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli $(lsb_release -cs) main" |
-            sudo tee /etc/apt/sources.list.d/azure-cli.list >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y azure-cli
+          echo "/usr/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
           az version --output json
 
       - name: Azure Login using OIDC
