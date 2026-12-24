@@ -39,6 +39,34 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure Azure CLI is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if command -v az >/dev/null 2>&1; then
+            az version --output json
+            exit 0
+          fi
+
+          if ! command -v sudo >/dev/null 2>&1 || ! sudo -n true 2>/dev/null; then
+            echo "Azure CLI is missing and the runner account cannot run passwordless sudo."
+            echo "Install azure-cli on the runner VM (or grant it passwordless sudo for CLI installation), then rerun."
+            exit 1
+          fi
+
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl apt-transport-https gnupg lsb-release
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc |
+            gpg --dearmor | sudo tee /etc/apt/keyrings/microsoft.gpg >/dev/null
+          sudo chmod a+r /etc/apt/keyrings/microsoft.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli $(lsb_release -cs) main" |
+            sudo tee /etc/apt/sources.list.d/azure-cli.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y azure-cli
+          az version --output json
+
       - name: Azure Login using OIDC
         uses: azure/login@v2
         with:
