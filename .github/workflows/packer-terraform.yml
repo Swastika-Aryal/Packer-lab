@@ -1,55 +1,177 @@
-
-name: Build Packer Image and Deploy Terraform VM
+name: Deploy Runner, Build Packer Image and Deploy Terraform VM
 
 on:
-  pull_request:
-    branches:
-      - main
-
   push:
     branches:
-      - LSHP-71-pkr-image
-
-  workflow_dispatch:
+      - FLSHP-71-pkr-image
 
 permissions:
   contents: read
   id-token: write
-
-concurrency:
-  group: packer-terraform-deployment
-  cancel-in-progress: false
 
 env:
   PACKER_VERSION: "1.16.3"
   TERRAFORM_VERSION: "1.14.6"
   PACKER_DIR: "01-basics"
   TERRAFORM_DIR: "02-terraform"
+  RUNNER_TERRAFORM_DIR: "03-self-hosted-runner"
 
 jobs:
-
-  validate:
-    name: Validate Packer and Terraform
+  deploy-self-hosted-runner:
+    name: Deploy and register self-hosted runner
     runs-on: ubuntu-latest
+    environment: azure-deploy
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Packer
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Validate runner secrets
+        shell: bash
+        env:
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gnupg software-properties-common
+          set -euo pipefail
+          test -n "${RUNNER_GITHUB_PAT:-}" || {
+            echo "RUNNER_GITHUB_PAT is not configured." >&2
+            exit 1
+          }
 
-          wget -O- https://apt.releases.hashicorp.com/gpg \
-            | gpg --dearmor \
-            | sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg > /dev/null
+      - name: Generate runner admin SSH key
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/runner-admin"
+          echo "RUNNER_SSH_PUBLIC_KEY_PATH=$RUNNER_TEMP/runner-admin.pub" >> "$GITHUB_ENV"
 
-          echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
-            | sudo tee /etc/apt/sources.list.d/hashicorp.list
+      - name: Deploy runner VM
+        working-directory: ${{ env.RUNNER_TERRAFORM_DIR }}
+        shell: bash
+        env:
+          TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+          terraform init -backend=false
+          terraform apply -auto-approve \
+            -var="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+            -var="ssh_public_key_path=${RUNNER_SSH_PUBLIC_KEY_PATH}"
 
-          sudo apt-get update
-          sudo apt-get install -y packer
+      - name: Wait for runner registration
+        shell: bash
+        env:
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 30); do
+            status="$(
+              curl -fsS \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${RUNNER_GITHUB_PAT}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/runners" |
+                jq -r '.runners[] | select(.name == "vm-gh-runner") | .status' |
+                head -n 1
+            )" || status=""
+
+            if [ "$status" = "online" ]; then
+              echo "Self-hosted runner vm-gh-runner is online."
+              exit 0
+            fi
+
+            echo "Runner not online yet (attempt ${attempt}/30, status: ${status:-not found}); retrying..."
+            sleep 20
+          done
+
+          echo "Timed out waiting for self-hosted runner vm-gh-runner." >&2
+          exit 1
+
+  check-self-hosted-runner:
+    name: Check self-hosted runner connectivity
+    needs: deploy-self-hosted-runner
+    uses: ./.github/workflows/runner-connectivity.yml
+    secrets: inherit
+
+  build-and-deploy:
+    name: Build Image and Deploy VM
+    needs:
+      - deploy-self-hosted-runner
+      - check-self-hosted-runner
+    runs-on:
+      - self-hosted
+      - Linux
+      - X64
+      - packer-private
+    environment: azure-deploy
+
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure Azure CLI is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/usr/bin:/usr/local/bin:${PATH:-}"
+
+          if [ ! -x /usr/bin/az ] && ! command -v az >/dev/null 2>&1; then
+            echo "Azure CLI is missing from this runner." >&2
+            exit 1
+          fi
+
+          echo "/usr/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
+          az version --output json
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check for existing Packer image
+        id: existing_image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' \
+            "${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
+          RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' \
+            "${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
+
+          if az image show --resource-group "$RESOURCE_GROUP" --name "$IMAGE_NAME" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Packer
+        uses: hashicorp/setup-packer@main
+        with:
+          version: ${{ env.PACKER_VERSION }}
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
@@ -59,121 +181,48 @@ jobs:
 
       - name: Initialize Packer
         working-directory: ${{ env.PACKER_DIR }}
+        if: steps.existing_image.outputs.exists == 'false'
         run: packer init .
 
-      - name: Format Packer
+      - name: Build Packer image
         working-directory: ${{ env.PACKER_DIR }}
-        run: packer fmt -check .
-
-      - name: Validate Packer
-        working-directory: ${{ env.PACKER_DIR }}
+        if: steps.existing_image.outputs.exists == 'false'
+        env:
+          PACKER_LOG: "1"
+          PACKER_LOG_PATH: "packer.log"
         run: |
-          packer validate \
-            -var-file="ubuntu-dev.pkrvars.hcl" .
+          grep -Eq 'private_virtual_network_with_public_ip[[:space:]]*=[[:space:]]*false' ubuntu-dev.pkrvars.hcl
+          packer build -color=false -var-file="ubuntu-dev.pkrvars.hcl" .
 
-      - name: Format Terraform
-        working-directory: ${{ env.TERRAFORM_DIR }}
-        run: terraform fmt -check -recursive
+      - name: Upload Packer log
+        if: always() && steps.existing_image.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packer-log
+          path: ${{ env.PACKER_DIR }}/packer.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Initialize Terraform
         working-directory: ${{ env.TERRAFORM_DIR }}
         run: terraform init -backend=false
 
-      - name: Validate Terraform
+      - name: Terraform Apply
         working-directory: ${{ env.TERRAFORM_DIR }}
-        run: terraform validate
+        env:
+          AZURE_SSH_PUBLIC_KEY: ${{ secrets.AZURE_SSH_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${AZURE_SSH_PUBLIC_KEY:-}" || {
+            echo "AZURE_SSH_PUBLIC_KEY is not available to this job." >&2
+            exit 1
+          }
 
-  # build-and-deploy:
-  #   name: Build Image and Deploy VM
-  #   needs: validate
+          SSH_PUBLIC_KEY_FILE="$RUNNER_TEMP/azure-ssh.pub"
+          printf '%s\n' "$AZURE_SSH_PUBLIC_KEY" > "$SSH_PUBLIC_KEY_FILE"
+          ssh-keygen -l -f "$SSH_PUBLIC_KEY_FILE"
 
-  #   if: github.event_name != 'pull_request'
-
-  #   runs-on: ubuntu-latest
-
-  #   environment: azure-deploy
-
-  #   env:
-  #     ARM_USE_OIDC: "true"
-  #     ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-  #     ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-  #     ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-  #   steps:
-  #     - name: Checkout repository
-  #       uses: actions/checkout@v4
-
-  #     - name: Azure Login using OIDC
-  #       uses: azure/login@v2
-  #       with:
-  #         client-id: ${{ secrets.AZURE_CLIENT_ID }}
-  #         tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-  #         subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-  #     - name: Install Packer
-  #       run: |
-  #         sudo apt-get update
-  #         sudo apt-get install -y gnupg software-properties-common
-
-  #         wget -O- https://apt.releases.hashicorp.com/gpg \
-  #           | gpg --dearmor \
-  #           | sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg > /dev/null
-
-  #         echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
-  #           | sudo tee /etc/apt/sources.list.d/hashicorp.list
-
-  #         sudo apt-get update
-  #         sudo apt-get install -y packer
-
-  #     - name: Set up Terraform
-  #       uses: hashicorp/setup-terraform@v3
-  #       with:
-  #         terraform_version: ${{ env.TERRAFORM_VERSION }}
-  #         terraform_wrapper: false
-
-  #     - name: Initialize Packer
-  #       working-directory: ${{ env.PACKER_DIR }}
-  #       run: packer init .
-
-  #     - name: Build generalized Ubuntu image
-  #       working-directory: ${{ env.PACKER_DIR }}
-  #       run: |
-  #         packer build \
-  #           -var-file="ubuntu-dev.pkrvars.hcl" .
-
-  #     - name: Get generated Azure image ID
-  #       working-directory: ${{ env.PACKER_DIR }}
-  #       run: |
-  #         IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
-  #         RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' ubuntu-dev.pkrvars.hcl | cut -d '"' -f 2)
-
-  #         IMAGE_ID=$(az image show \
-  #           --resource-group "$RESOURCE_GROUP" \
-  #           --name "$IMAGE_NAME" \
-  #           --query id \
-  #           --output tsv)
-
-  #         if [ -z "$IMAGE_ID" ]; then
-  #           echo "Managed image was not found."
-  #           exit 1
-  #         fi
-
-  #         echo "TF_VAR_packer_image_id=$IMAGE_ID" >> "$GITHUB_ENV"
-
-  #         echo "Generated image: $IMAGE_NAME"
-  #         echo "Image ID retrieved successfully."
-
-  #     - name: Initialize Terraform
-  #       working-directory: ${{ env.TERRAFORM_DIR }}
-  #       run: terraform init
-
-  #     - name: Terraform Plan
-  #       working-directory: ${{ env.TERRAFORM_DIR }}
-  #       run: |
-  #         terraform plan \
-  #           -var-file="terraform.tfvars" \
-  #           -out=tfplan
-
-  #     - name: Terraform Apply
-  #       working-directory: ${{ env.TERRAFORM_DIR }}
-  #       run: terraform apply -auto-approve tfplan
+          terraform apply \
+            -auto-approve \
+            -var-file="terraform.tfvars" \
+            -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}"

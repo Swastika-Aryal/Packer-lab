@@ -12,6 +12,7 @@ image_version   = "latest"
 
 virtual_network_name                   = "vnet-packer-build"
 virtual_network_subnet_name            = "snet-packer-build"
-private_virtual_network_with_public_ip = true
+private_virtual_network_with_public_ip = false
 
 ssh_username = "packer"
+
