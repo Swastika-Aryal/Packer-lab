@@ -51,18 +51,54 @@ Before running the lab, make sure the resource group and virtual network `rg-pac
 
 The Packer build uses Azure CLI authentication. Terraform's AzureRM provider is configured for `subscription_id` from `02-terraform/terraform.tfvars`.
 
-## 1. Build the Packer image
+## 1. Run the GitHub Actions workflow
 
-From the repository root:
+The [Packer and Terraform workflow](.github/workflows/packer-terraform.yml) runs the lab on pushes to the `FLSHP-71-pkr-image` branch. It is the primary deployment path for this repository.
 
-```powershell
-cd 01-basics
-packer init gen_ubuntu.pkr.hcl
-packer validate -var-file="ubuntu-dev.pkrvars.hcl" gen_ubuntu.pkr.hcl
-packer build -var-file="ubuntu-dev.pkrvars.hcl" gen_ubuntu.pkr.hcl
+Configure these GitHub repository or environment secrets before running it:
+
+- `AZURE_CLIENT_ID`
+- `AZURE_TENANT_ID`
+- `AZURE_SUBSCRIPTION_ID`
+- `RUNNER_GITHUB_PAT`
+- `AZURE_SSH_PUBLIC_KEY`
+
+The workflow:
+
+1. Deploys the self-hosted runner from `03-self-hosted-runner/`.
+2. Waits for the runner to register and run its connectivity check.
+3. Checks whether `img-ubuntu-nginx-generalized` already exists.
+4. Builds the Packer image from `01-basics/` if the image does not exist.
+5. Deploys `vm-packer-nginx` from `02-terraform/`.
+
+### Workflow flow
+
+```mermaid
+flowchart TD
+    A[Push to FLSHP-71-pkr-image] --> B[GitHub-hosted deploy-self-hosted-runner job]
+    B --> C[Azure login with OIDC]
+    C --> D[Generate runner SSH key]
+    D --> E[Terraform apply 03-self-hosted-runner]
+    E --> F[Register vm-gh-runner]
+    F --> G[check-self-hosted-runner workflow]
+    G --> H[Build-and-deploy job on vm-gh-runner]
+    H --> I[Azure login with OIDC]
+    I --> J{Packer image exists?}
+    J -->|No| K[Packer build 01-basics]
+    J -->|Yes| L[Skip Packer build]
+    K --> M[Upload Packer log]
+    M --> N[Terraform apply 02-terraform]
+    L --> N
+    N --> O[Deploy vm-packer-nginx]
 ```
 
-The build:
+The workflow selects directories by using `working-directory` in each step, so these steps do not need local `cd` commands:
+
+- Runner Terraform: `03-self-hosted-runner/`
+- Packer: `01-basics/`
+- Application Terraform: `02-terraform/`
+
+When the workflow's Packer build runs, it:
 
 1. Creates an Azure temporary build VM.
 2. Installs Nginx and creates `/var/www/html/index.html`.
@@ -72,44 +108,32 @@ The build:
 
 The Packer image is built in `eastus`; `location` is declared in the Packer variables file but is commented out in `gen_ubuntu.pkr.hcl`.
 
-## 2. Configure Terraform
+## 2. Workflow configuration
 
-Create or update `02-terraform/terraform.tfvars` for your environment. At minimum, replace environment-specific values such as the subscription ID, SSH public-key path, and `/32` source IP. For example:
+The runner deployment uses Terraform defaults and `03-self-hosted-runner/terraform.tfvars`, with the workflow supplying `subscription_id` and the generated runner SSH public-key path. The workflow supplies `RUNNER_GITHUB_PAT` through `TF_VAR_github_pat`.
+
+The Packer deployment uses `01-basics/ubuntu-dev.pkrvars.hcl`. The application VM Terraform deployment uses `02-terraform/terraform.tfvars`, except that the workflow overrides `ssh_public_key_path` with `AZURE_SSH_PUBLIC_KEY` written to a temporary runner file.
+
+Review `02-terraform/terraform.tfvars` and update repository-specific values as needed. Because the workflow supplies the subscription ID and SSH public-key path, the relevant checked-in values can be reviewed rather than replaced for each run:
 
 ```hcl
-subscription_id     = "<azure-subscription-id>"
 location            = "eastus"
 resource_group_name = "rg-packer-build"
 image_name          = "img-ubuntu-nginx-generalized"
 vm_name             = "vm-packer-nginx"
 vm_size             = "Standard_B1s"
 admin_username      = "azureuser"
-ssh_public_key_path = "C:/path/to/your/id_ed25519.pub"
 admin_source_ip     = "<your-public-ip>/32"
 vnet_name           = "vnet-packer-build"
 subnet_name         = "snet-packer-build"
 website_hostname    = "swastika.packer.startsml.com"
 ```
 
-Do not commit real subscription IDs, private keys, or environment-specific public IPs.
+Do not commit real subscription IDs, private keys, PATs, or environment-specific public IPs.
 
-## 3. Deploy the VM
+## 3. Runner and VM deployment performed by the workflow
 
-The VM is created from the Packer managed image and receives `website_hostname` through cloud-init. The included certificate script generates certificates and configures Nginx for the requested hostname.
-
-```powershell
-cd ../02-terraform
-terraform init
-terraform validate
-terraform plan -var-file="terraform.tfvars"
-terraform apply -var-file="terraform.tfvars"
-```
-
-After apply, Terraform outputs the VM name, public IP, Packer image ID, and a website URL. DNS for `swastika.packer.startsml.com` must resolve to the VM public IP; the VM NSG allows HTTP (80) and HTTPS (443), and SSH (22) only from `admin_source_ip`.
-
-## 4. Deploy the GitHub Actions self-hosted runner
-
-The configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build` resource group and `vnet-packer-build` VNet. It:
+The runner configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build` resource group and `vnet-packer-build` VNet. It:
 
 - creates `snet-runner` (`10.60.2.0/24` by default) in the existing VNet;
 - expects `snet-packer-build` to already exist;
@@ -118,17 +142,7 @@ The configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build
 
 Confirm that `10.60.2.0/24` is available and does not overlap any subnet in `vnet-packer-build`. Change `subnet_address_prefix` in `03-self-hosted-runner/terraform.tfvars` if another prefix is required.
 
-Create a GitHub PAT with repository administration/runner registration permission and set it through the environment (do not commit it). This test configuration passes the PAT into VM cloud-init and Terraform state:
-
-```powershell
-cd ../03-self-hosted-runner
-# Update terraform.tfvars for your subscription, SSH key, and subnet values.
-$env:TF_VAR_github_pat = "<github-pat>"
-terraform init
-terraform validate
-terraform plan -var-file="terraform.tfvars"
-terraform apply -var-file="terraform.tfvars"
-```
+Create `RUNNER_GITHUB_PAT` as a GitHub PAT with repository administration/runner registration permission (do not commit it). The workflow passes this PAT into runner VM cloud-init and Terraform state.
 
 The runner's `terraform.tfvars` should identify the existing VNet and define the runner subnet, for example:
 
@@ -142,6 +156,10 @@ subnet_address_prefix = "10.60.2.0/24"
 ssh_public_key_path  = "C:/path/to/your/id_ed25519.pub"
 ```
 
+After runner registration and connectivity checks succeed, the workflow's `build-and-deploy` job runs on the self-hosted runner. It checks out the repository and uses `working-directory` to run Packer and Terraform from `01-basics/` and `02-terraform/`.
+
+The application VM is created from the Packer managed image and receives `website_hostname` through cloud-init. After apply, Terraform outputs include the VM name, public IP, Packer image ID, and a website URL. DNS for `swastika.packer.startsml.com` must resolve to the VM public IP; the VM NSG allows HTTP (80) and HTTPS (443), and SSH (22) only from `admin_source_ip`.
+
 For private cross-subnet connectivity tests, run the included script on the runner VM:
 
 ```bash
@@ -150,29 +168,6 @@ For private cross-subnet connectivity tests, run the included script on the runn
 
 The Packer and runner subnets are in the same VNet, so connectivity depends on Azure VNet routing and NSG/firewall rules. NAT gateway egress is not a substitute for allowing the required inbound traffic.
 
-## Cleanup
-
-Remove the Terraform VM resources:
-
-```powershell
-cd 02-terraform
-terraform destroy -var-file="terraform.tfvars"
-```
-
-Remove the runner resources from `03-self-hosted-runner/` separately:
-
-```powershell
-cd ../03-self-hosted-runner
-terraform destroy -var-file="terraform.tfvars"
-```
-
-Note that destroying the runner configuration will remove the runner subnet if Terraform created it and no other resources depend on it.
-
-To remove the Packer managed image and/or supporting Azure resources, delete them explicitly in Azure. Review Azure resources carefully before deleting them because the resource group may contain resources outside this lab.
-
-## TLS behavior
-
-The VM certificate script creates a lab root CA and a server certificate signed by that CA. The generated CA is a private lab CA, so clients will report an untrusted certificate unless the CA certificate is imported into their trust store. It is not intended for public trust or production use.
 
 ## Known configuration notes
 
