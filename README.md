@@ -12,7 +12,7 @@ This repository demonstrates an Azure lab that uses Packer to create a custom Ub
   - `scripts/generate-certs.sh` - creates a lab CA and server certificate and configures the TLS site.
   - `files/nginx-tls.conf` - Nginx HTTP-to-HTTPS and TLS configuration.
 - `02-terraform/` - Terraform configuration for the Azure VM.
-- `03-self-hosted-runner/` - Terraform configuration for a GitHub Actions self-hosted runner in the existing Packer resource group, VNet, and subnet.
+- `03-self-hosted-runner/` - Terraform configuration for a GitHub Actions self-hosted runner in the existing Packer resource group and VNet.
 - `certificates/` - generated or sample certificates for the lab.
 - `ubuntu-azure.pkr.hcl` - an additional top-level Packer configuration; run/maintain it separately from `01-basics/gen_ubuntu.pkr.hcl`.
 
@@ -23,7 +23,8 @@ The Packer and Terraform configurations use these Azure resources:
 | Resource group | `rg-packer-build` |
 | Region | `eastus` |
 | Virtual network | `vnet-packer-build` |
-| Subnet | `snet-packer-build` |
+| Packer subnet | `snet-packer-build` |
+| Runner subnet | `snet-runner` (`10.60.2.0/24`) |
 | Packer managed image | `img-ubuntu-nginx-generalized` |
 | Terraform VM | `vm-packer-nginx` |
 | VM size | `Standard_B1s` |
@@ -46,7 +47,7 @@ az login
 az account set --subscription "<subscription-id>"
 ```
 
-Before running the lab, make sure the resource group, virtual network, and subnet in `rg-packer-build`, `vnet-packer-build`, and `snet-packer-build` already exist, unless you provision them separately.
+Before running the lab, make sure the resource group and virtual network `rg-packer-build` and `vnet-packer-build` already exist, along with the Packer subnet `snet-packer-build`. The runner configuration creates `snet-runner` in the existing VNet, so that address prefix must not overlap an existing subnet.
 
 The Packer build uses Azure CLI authentication. Terraform's AzureRM provider is configured for `subscription_id` from `02-terraform/terraform.tfvars`.
 
@@ -108,20 +109,46 @@ After apply, Terraform outputs the VM name, public IP, Packer image ID, and a we
 
 ## 4. Deploy the GitHub Actions self-hosted runner
 
-The configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build`, `vnet-packer-build`, and `snet-packer-build`; it does not create a runner-specific VNet or subnet.
+The configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build` resource group and `vnet-packer-build` VNet. It:
+
+- creates `snet-runner` (`10.60.2.0/24` by default) in the existing VNet;
+- expects `snet-packer-build` to already exist;
+- places the runner VM in `snet-runner`; and
+- attaches both subnets to the NAT gateway used by the lab.
+
+Confirm that `10.60.2.0/24` is available and does not overlap any subnet in `vnet-packer-build`. Change `subnet_address_prefix` in `03-self-hosted-runner/terraform.tfvars` if another prefix is required.
 
 Create a GitHub PAT with repository administration/runner registration permission and set it through the environment (do not commit it). This test configuration passes the PAT into VM cloud-init and Terraform state:
 
 ```powershell
 cd ../03-self-hosted-runner
-Copy-Item terraform.tfvars.example terraform.tfvars
-# Update terraform.tfvars for your subscription, SSH key, and source IP.
+# Update terraform.tfvars for your subscription, SSH key, and subnet values.
 $env:TF_VAR_github_pat = "<github-pat>"
 terraform init
 terraform validate
 terraform plan -var-file="terraform.tfvars"
 terraform apply -var-file="terraform.tfvars"
 ```
+
+The runner's `terraform.tfvars` should identify the existing VNet and define the runner subnet, for example:
+
+```hcl
+subscription_id      = "<azure-subscription-id>"
+location             = "eastus"
+resource_group_name  = "rg-packer-build"
+vnet_name            = "vnet-packer-build"
+subnet_name          = "snet-runner"
+subnet_address_prefix = "10.60.2.0/24"
+ssh_public_key_path  = "C:/path/to/your/id_ed25519.pub"
+```
+
+For private cross-subnet connectivity tests, run the included script on the runner VM:
+
+```bash
+./check-runner-connectivity.sh <packer-private-ip> <port>
+```
+
+The Packer and runner subnets are in the same VNet, so connectivity depends on Azure VNet routing and NSG/firewall rules. NAT gateway egress is not a substitute for allowing the required inbound traffic.
 
 ## Cleanup
 
@@ -131,6 +158,15 @@ Remove the Terraform VM resources:
 cd 02-terraform
 terraform destroy -var-file="terraform.tfvars"
 ```
+
+Remove the runner resources from `03-self-hosted-runner/` separately:
+
+```powershell
+cd ../03-self-hosted-runner
+terraform destroy -var-file="terraform.tfvars"
+```
+
+Note that destroying the runner configuration will remove the runner subnet if Terraform created it and no other resources depend on it.
 
 To remove the Packer managed image and/or supporting Azure resources, delete them explicitly in Azure. Review Azure resources carefully before deleting them because the resource group may contain resources outside this lab.
 
