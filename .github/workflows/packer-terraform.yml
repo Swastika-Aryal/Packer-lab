@@ -1,10 +1,6 @@
-name: Build Packer Image and Deploy Terraform VM
+name: Build Packer Image and Deploy Terraform VM (disabled)
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - FLSHP-71-pkr-image
+on: []
 
 permissions:
   contents: read

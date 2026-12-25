@@ -10,6 +10,8 @@ packer {
 
 source "azure-arm" "ubuntu" {
   use_azure_cli_auth = true
+  communicator       = "ssh"
+  ssh_timeout        = "20m"
 
   # Reuse the existing Azure resource group
   build_resource_group_name = var.resource_group_name
@@ -32,6 +34,8 @@ source "azure-arm" "ubuntu" {
   virtual_network_subnet_name         = var.virtual_network_subnet_name
   virtual_network_resource_group_name = var.resource_group_name
 
+  # With this false, the temporary build VM is intended to be created without
+  # a public IP. Azure Packer 2.6.5 has no ssh_private_ip source option.
   private_virtual_network_with_public_ip = var.private_virtual_network_with_public_ip
 
   ssh_username = var.ssh_username
