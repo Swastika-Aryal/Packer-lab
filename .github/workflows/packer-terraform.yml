@@ -1,6 +1,9 @@
-name: Build Packer Image and Deploy Terraform VM (disabled)
+name: Build Packer Image and Deploy Terraform VM
 
-on: []
+on:
+  push:
+    branches:
+      - FLSHP-71-pkr-image
 
 permissions:
   contents: read
@@ -119,7 +122,21 @@ jobs:
       - name: Build Packer image
         working-directory: ${{ env.PACKER_DIR }}
         if: steps.existing_image.outputs.exists == 'false'
-        run: packer build -color=false -var-file="ubuntu-dev.pkrvars.hcl" .
+        env:
+          PACKER_LOG: "1"
+          PACKER_LOG_PATH: "packer.log"
+        run: |
+          grep -Eq 'private_virtual_network_with_public_ip[[:space:]]*=[[:space:]]*false' ubuntu-dev.pkrvars.hcl
+          packer build -color=false -var-file="ubuntu-dev.pkrvars.hcl" .
+
+      - name: Upload Packer log
+        if: always() && steps.existing_image.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packer-log
+          path: ${{ env.PACKER_DIR }}/packer.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Initialize Terraform
         working-directory: ${{ env.TERRAFORM_DIR }}
