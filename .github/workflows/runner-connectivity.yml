@@ -1,17 +1,6 @@
 name: Check Self-hosted Runner Connectivity
 
 on:
-  workflow_dispatch:
-    inputs:
-      target_host:
-        description: "Private target IP or hostname (optional)"
-        required: false
-        type: string
-      target_port:
-        description: "Target TCP port"
-        required: false
-        default: "22"
-        type: string
   push:
     branches:
       - "**"
@@ -33,18 +22,9 @@ jobs:
 
       - name: Run runner connectivity check
         shell: bash
-        env:
-          TARGET_HOST: ${{ github.event_name == 'workflow_dispatch' && inputs.target_host || vars.RUNNER_TARGET_HOST }}
-          TARGET_PORT: ${{ github.event_name == 'workflow_dispatch' && inputs.target_port || vars.RUNNER_TARGET_PORT || '22' }}
         run: |
           set -euo pipefail
 
           script="03-self-hosted-runner/check-runner-connectivity.sh"
           chmod 755 "$script"
-
-          if [ -n "${TARGET_HOST:-}" ]; then
-            port="${TARGET_PORT:-22}"
-            "$script" "$TARGET_HOST" "$port"
-          else
-            "$script"
-          fi
+          "$script"
