@@ -42,14 +42,9 @@ jobs:
       - name: Validate runner secrets
         shell: bash
         env:
-          RUNNER_ADMIN_SOURCE_IP: ${{ secrets.RUNNER_ADMIN_SOURCE_IP }}
           RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
         run: |
           set -euo pipefail
-          test -n "${RUNNER_ADMIN_SOURCE_IP:-}" || {
-            echo "RUNNER_ADMIN_SOURCE_IP is not configured." >&2
-            exit 1
-          }
           test -n "${RUNNER_GITHUB_PAT:-}" || {
             echo "RUNNER_GITHUB_PAT is not configured." >&2
             exit 1
@@ -67,13 +62,11 @@ jobs:
         shell: bash
         env:
           TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
-          RUNNER_ADMIN_SOURCE_IP: ${{ secrets.RUNNER_ADMIN_SOURCE_IP }}
         run: |
           set -euo pipefail
           terraform init -backend=false
           terraform apply -auto-approve \
             -var="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
-            -var="admin_source_ip=${RUNNER_ADMIN_SOURCE_IP}" \
             -var="ssh_public_key_path=${RUNNER_SSH_PUBLIC_KEY_PATH}"
 
       - name: Wait for runner registration

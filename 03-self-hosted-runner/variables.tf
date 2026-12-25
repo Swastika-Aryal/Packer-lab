@@ -41,10 +41,6 @@ variable "ssh_public_key_path" {
   type = string
 }
 
-variable "admin_source_ip" {
-  type = string
-}
-
 variable "github_owner" {
   type    = string
   default = "Swastika-Aryal"
