@@ -1,4 +1,4 @@
-name: Build Packer Image and Deploy Terraform VM
+name: Deploy Runner, Build Packer Image and Deploy Terraform VM
 
 on:
   push:
@@ -14,10 +14,109 @@ env:
   TERRAFORM_VERSION: "1.14.6"
   PACKER_DIR: "01-basics"
   TERRAFORM_DIR: "02-terraform"
+  RUNNER_TERRAFORM_DIR: "03-self-hosted-runner"
 
 jobs:
+  deploy-self-hosted-runner:
+    name: Deploy and register self-hosted runner
+    runs-on: ubuntu-latest
+    environment: azure-deploy
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Validate runner secrets
+        shell: bash
+        env:
+          RUNNER_ADMIN_SOURCE_IP: ${{ secrets.RUNNER_ADMIN_SOURCE_IP }}
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+          test -n "${RUNNER_ADMIN_SOURCE_IP:-}" || {
+            echo "RUNNER_ADMIN_SOURCE_IP is not configured." >&2
+            exit 1
+          }
+          test -n "${RUNNER_GITHUB_PAT:-}" || {
+            echo "RUNNER_GITHUB_PAT is not configured." >&2
+            exit 1
+          }
+
+      - name: Generate runner admin SSH key
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/runner-admin"
+          echo "RUNNER_SSH_PUBLIC_KEY_PATH=$RUNNER_TEMP/runner-admin.pub" >> "$GITHUB_ENV"
+
+      - name: Deploy runner VM
+        working-directory: ${{ env.RUNNER_TERRAFORM_DIR }}
+        shell: bash
+        env:
+          TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
+          RUNNER_ADMIN_SOURCE_IP: ${{ secrets.RUNNER_ADMIN_SOURCE_IP }}
+        run: |
+          set -euo pipefail
+          terraform init -backend=false
+          terraform apply -auto-approve \
+            -var="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+            -var="admin_source_ip=${RUNNER_ADMIN_SOURCE_IP}" \
+            -var="ssh_public_key_path=${RUNNER_SSH_PUBLIC_KEY_PATH}"
+
+      - name: Wait for runner registration
+        shell: bash
+        env:
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 30); do
+            status="$(
+              curl -fsS \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${RUNNER_GITHUB_PAT}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/runners" |
+                jq -r '.runners[] | select(.name == "vm-gh-runner") | .status' |
+                head -n 1
+            )" || status=""
+
+            if [ "$status" = "online" ]; then
+              echo "Self-hosted runner vm-gh-runner is online."
+              exit 0
+            fi
+
+            echo "Runner not online yet (attempt ${attempt}/30, status: ${status:-not found}); retrying..."
+            sleep 20
+          done
+
+          echo "Timed out waiting for self-hosted runner vm-gh-runner." >&2
+          exit 1
+
+  check-self-hosted-runner:
+    name: Check self-hosted runner connectivity
+    needs: deploy-self-hosted-runner
+    uses: ./.github/workflows/runner-connectivity.yml
+    secrets: inherit
+
   build-and-deploy:
     name: Build Image and Deploy VM
+    needs:
+      - deploy-self-hosted-runner
+      - check-self-hosted-runner
     runs-on:
       - self-hosted
       - Linux
@@ -45,8 +144,7 @@ jobs:
           export PATH="/usr/bin:/usr/local/bin:${PATH:-}"
 
           if [ ! -x /usr/bin/az ] && ! command -v az >/dev/null 2>&1; then
-            echo "Azure CLI is missing from this runner."
-            echo "Install azure-cli through VM bootstrap or Azure VM Run Command, then rerun."
+            echo "Azure CLI is missing from this runner." >&2
             exit 1
           fi
 
@@ -61,37 +159,11 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Detect Packer changes
-        id: packer_changes
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ "${{ github.event_name }}" = "push" ]; then
-            BEFORE="${{ github.event.before }}"
-            if [ -z "$BEFORE" ] || [[ "$BEFORE" =~ ^0+$ ]]; then
-              BASE="$(git rev-list --max-parents=0 HEAD)"
-            else
-              BASE="$BEFORE"
-            fi
-          elif git rev-parse HEAD^ >/dev/null 2>&1; then
-            BASE="HEAD^"
-          else
-            BASE="$(git rev-list --max-parents=0 HEAD)"
-          fi
-
-          if git diff --name-only "$BASE" HEAD -- "${PACKER_DIR}" | grep -q .; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Check for existing Packer image
         id: existing_image
         shell: bash
         run: |
           set -euo pipefail
-
           IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' \
             "${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
           RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' \
@@ -148,12 +220,10 @@ jobs:
           AZURE_SSH_PUBLIC_KEY: ${{ secrets.AZURE_SSH_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-
-          if [ -z "${AZURE_SSH_PUBLIC_KEY:-}" ]; then
-            echo "AZURE_SSH_PUBLIC_KEY is not available to this job."
-            echo "Configure it in the azure-deploy environment and rerun."
+          test -n "${AZURE_SSH_PUBLIC_KEY:-}" || {
+            echo "AZURE_SSH_PUBLIC_KEY is not available to this job." >&2
             exit 1
-          fi
+          }
 
           SSH_PUBLIC_KEY_FILE="$RUNNER_TEMP/azure-ssh.pub"
           printf '%s\n' "$AZURE_SSH_PUBLIC_KEY" > "$SSH_PUBLIC_KEY_FILE"

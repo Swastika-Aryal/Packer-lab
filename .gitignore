@@ -31,3 +31,11 @@ certificates/
 # Terraform CLI credentials
 .terraformrc
 terraform.rc
+
+# Self-hosted runner Terraform working files
+03-self-hosted-runner/.terraform/
+03-self-hosted-runner/*.tfstate
+03-self-hosted-runner/*.tfstate.*
+03-self-hosted-runner/*.tfstate.backup
+03-self-hosted-runner/*.tfvars
+03-self-hosted-runner/*.tfvars.json

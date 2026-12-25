@@ -1,9 +1,7 @@
 name: Check Self-hosted Runner Connectivity
 
 on:
-  push:
-    branches:
-      - "**"
+  workflow_call:
 
 permissions:
   contents: read
