@@ -37,5 +37,3 @@ terraform.rc
 03-self-hosted-runner/*.tfstate
 03-self-hosted-runner/*.tfstate.*
 03-self-hosted-runner/*.tfstate.backup
-03-self-hosted-runner/*.tfvars
-03-self-hosted-runner/*.tfvars.json

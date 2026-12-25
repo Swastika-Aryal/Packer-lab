@@ -3,8 +3,15 @@ data "azurerm_virtual_network" "existing" {
   resource_group_name = var.resource_group_name
 }
 
-data "azurerm_subnet" "existing" {
+resource "azurerm_subnet" "runner" {
   name                 = var.subnet_name
+  resource_group_name  = var.resource_group_name
+  virtual_network_name = data.azurerm_virtual_network.existing.name
+  address_prefixes     = [var.subnet_address_prefix]
+}
+
+data "azurerm_subnet" "packer" {
+  name                 = "snet-packer-build"
   virtual_network_name = data.azurerm_virtual_network.existing.name
   resource_group_name  = var.resource_group_name
 }
@@ -30,8 +37,15 @@ resource "azurerm_nat_gateway_public_ip_association" "packer" {
   public_ip_address_id = azurerm_public_ip.packer_nat.id
 }
 
+resource "azurerm_subnet_nat_gateway_association" "runner" {
+  subnet_id      = azurerm_subnet.runner.id
+  nat_gateway_id = azurerm_nat_gateway.packer.id
+
+  depends_on = [azurerm_nat_gateway_public_ip_association.packer]
+}
+
 resource "azurerm_subnet_nat_gateway_association" "packer" {
-  subnet_id      = data.azurerm_subnet.existing.id
+  subnet_id      = data.azurerm_subnet.packer.id
   nat_gateway_id = azurerm_nat_gateway.packer.id
 
   depends_on = [azurerm_nat_gateway_public_ip_association.packer]
@@ -59,7 +73,7 @@ resource "azurerm_network_interface" "runner" {
 
   ip_configuration {
     name                          = "internal"
-    subnet_id                     = data.azurerm_subnet.existing.id
+    subnet_id                     = azurerm_subnet.runner.id
     private_ip_address_allocation = "Dynamic"
     public_ip_address_id          = azurerm_public_ip.runner.id
   }
