@@ -47,6 +47,11 @@ build {
     "source.azure-arm.ubuntu"
   ]
 
+  post-processor "manifest" {
+    output     = "packer-manifest.json"
+    strip_path = true
+  }
+
   # Step 1: Install Nginx and create the website
   provisioner "shell" {
     script = "scripts/install-nginx.sh"

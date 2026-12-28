@@ -203,6 +203,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Resolve Packer image name
+        id: packer_image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CONFIGURED_IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' \
+            "${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
+
+          MANIFEST="${PACKER_DIR}/packer-manifest.json"
+          IMAGE_NAME="$CONFIGURED_IMAGE_NAME"
+
+          if [ -f "$MANIFEST" ]; then
+            ARTIFACT_ID=$(jq -r '.builds[-1].artifact_id // empty' "$MANIFEST")
+            if [ -n "$ARTIFACT_ID" ]; then
+              MANIFEST_IMAGE_NAME=$(printf '%s' "$ARTIFACT_ID" | awk -F'[/\\\\]' '{print $NF}')
+              [ -n "$MANIFEST_IMAGE_NAME" ] && IMAGE_NAME="$MANIFEST_IMAGE_NAME"
+            fi
+          fi
+
+          test -n "$IMAGE_NAME"
+          echo "name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "Using Packer image '$IMAGE_NAME' for Terraform."
+
       - name: Initialize Terraform
         working-directory: ${{ env.TERRAFORM_DIR }}
         run: terraform init -backend=false
@@ -225,4 +249,5 @@ jobs:
           terraform apply \
             -auto-approve \
             -var-file="terraform.tfvars" \
-            -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}"
+            -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}" \
+            -var="image_name=${{ steps.packer_image.outputs.name }}"
