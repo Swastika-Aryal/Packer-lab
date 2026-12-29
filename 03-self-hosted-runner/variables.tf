@@ -22,6 +22,11 @@ variable "subnet_name" {
   default = "snet-runner"
 }
 
+variable "packer_subnet_name" {
+  type    = string
+  default = "snet-packer-build"
+}
+
 variable "subnet_address_prefix" {
   type    = string
   default = "10.60.2.0/24"

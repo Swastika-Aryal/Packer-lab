@@ -11,7 +11,7 @@ resource "azurerm_subnet" "runner" {
 }
 
 data "azurerm_subnet" "packer" {
-  name                 = "snet-packer-build"
+  name                 = var.packer_subnet_name
   virtual_network_name = data.azurerm_virtual_network.existing.name
   resource_group_name  = var.resource_group_name
 }

@@ -4,9 +4,12 @@ certificates/
 01-basics/files/server.crt
 
 # Terraform working directories
+00-terraform-state/.terraform/
 02-terraform/.terraform/
 
 # Terraform state files
+00-terraform-state/*.tfstate
+00-terraform-state/*.tfstate.*
 02-terraform/*.tfstate
 02-terraform/*.tfstate.*
 02-terraform/*.tfstate.backup

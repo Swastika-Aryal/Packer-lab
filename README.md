@@ -4,6 +4,7 @@ This repository demonstrates an Azure lab that uses Packer to create a custom Ub
 
 ## Repository layout
 
+- `00-terraform-state/` - Bootstraps remote state storage and creates the persistent lab VNet and Packer subnet.
 - `01-basics/` - Packer configuration for the Azure image.
   - `gen_ubuntu.pkr.hcl` - Azure ARM image build and provisioners.
   - `ubuntu-dev.pkrvars.hcl` - Packer values for the lab resources and source image.
@@ -12,7 +13,7 @@ This repository demonstrates an Azure lab that uses Packer to create a custom Ub
   - `scripts/generate-certs.sh` - creates a lab CA and server certificate and configures the TLS site.
   - `files/nginx-tls.conf` - Nginx HTTP-to-HTTPS and TLS configuration.
 - `02-terraform/` - Terraform configuration for the Azure VM.
-- `03-self-hosted-runner/` - Terraform configuration for a GitHub Actions self-hosted runner in the existing Packer resource group and VNet.
+- `03-self-hosted-runner/` - Terraform configuration for a GitHub Actions self-hosted runner in the lab resource group and VNet.
 - `certificates/` - generated or sample certificates for the lab.
 - `ubuntu-azure.pkr.hcl` - an additional top-level Packer configuration; run/maintain it separately from `01-basics/gen_ubuntu.pkr.hcl`.
 
@@ -22,8 +23,8 @@ The Packer and Terraform configurations use these Azure resources:
 | --- | --- |
 | Resource group | `rg-packer-build` |
 | Region | `eastus` |
-| Virtual network | `vnet-packer-build` |
-| Packer subnet | `snet-packer-build` |
+| Virtual network | `vnet-packer-build` (`10.60.0.0/16`) |
+| Packer subnet | `snet-packer-build` (`10.60.1.0/24`) |
 | Runner subnet | `snet-runner` (`10.60.2.0/24`) |
 | Packer managed image | `img-ubuntu-nginx-generalized` |
 | Terraform VM | `vm-packer-nginx` |
@@ -47,7 +48,7 @@ az login
 az account set --subscription "<subscription-id>"
 ```
 
-Before running the lab, make sure the resource group and virtual network `rg-packer-build` and `vnet-packer-build` already exist, along with the Packer subnet `snet-packer-build`. The runner configuration creates `snet-runner` in the existing VNet, so that address prefix must not overlap an existing subnet.
+Before running the workflow, make sure the workload resource group `rg-packer-build` exists and the proposed address ranges do not overlap any existing VNet, VPN, or on-premises network. The first Terraform bootstrap creates `vnet-packer-build` and `snet-packer-build` in that resource group. The runner Terraform creates `snet-runner` in the same VNet.
 
 The Packer build uses Azure CLI authentication. Terraform's AzureRM provider is configured for `subscription_id` from `02-terraform/terraform.tfvars`.
 
@@ -65,37 +66,36 @@ Configure these GitHub repository or environment secrets before running it:
 
 The workflow:
 
-1. Deploys the self-hosted runner from `03-self-hosted-runner/`.
-2. Waits for the runner to register and run its connectivity check.
-3. Checks whether `img-ubuntu-nginx-generalized` already exists.
-4. Builds the Packer image from `01-basics/` if the image does not exist.
-5. Deploys `vm-packer-nginx` from `02-terraform/`.
-6. Waits five minutes after a successful deployment so you can inspect the resources.
-7. Runs a hosted-runner cleanup job that destroys the application VM and self-hosted runner Terraform resources, even if an earlier deployment job fails.
+1. Applies `00-terraform-state/` to create the remote state storage, persistent VNet, and Packer subnet.
+2. Deploys the self-hosted runner from `03-self-hosted-runner/`, including its temporary runner subnet in that VNet.
+3. Waits for the runner to register and run its connectivity check.
+4. Checks whether `img-ubuntu-nginx-generalized` already exists.
+5. Builds the Packer image from `01-basics/` if the image does not exist.
+6. Deploys `vm-packer-nginx` from `02-terraform/`.
+7. Waits five minutes after a successful deployment so you can inspect the resources.
+8. Runs a hosted-runner cleanup job that destroys the application VM and temporary runner Terraform resources, even if an earlier deployment job fails.
 
-The cleanup retains the Terraform state storage and Packer managed image so later workflow runs can reuse them. Existing resource groups, virtual networks, and subnets are not deleted.
+The cleanup retains the Terraform state storage, VNet, Packer subnet, and Packer managed image so later workflow runs can reuse them. The temporary runner subnet is deleted; the existing workload resource group is not deleted.
 
 ### Workflow flow
 
 ```mermaid
 flowchart TD
-    A[Push to FLSHP-71-pkr-image] --> B[GitHub-hosted deploy-self-hosted-runner job]
-    B --> C[Azure login with OIDC]
-    C --> D[Generate runner SSH key]
-    D --> E[Terraform apply 03-self-hosted-runner]
-    E --> F[Register vm-gh-runner]
-    F --> G[check-self-hosted-runner workflow]
-    G --> H[Build-and-deploy job on vm-gh-runner]
-    H --> I[Azure login with OIDC]
-    I --> J{Packer image exists?}
-    J -->|No| K[Packer build 01-basics]
-    J -->|Yes| L[Skip Packer build]
-    K --> M[Upload Packer log]
-    M --> N[Terraform apply 02-terraform]
-    L --> N
-    N --> O[Deploy vm-packer-nginx]
-    O --> P[Destroy application VM resources]
-    P --> Q[Destroy self-hosted runner resources]
+    A[Push to FLSHP-71-pkr-image] --> B[GitHub-hosted bootstrap job]
+    B --> C[Create state backend, VNet and Packer subnet]
+    C --> D[Terraform apply 03-self-hosted-runner]
+    D --> E[Register vm-gh-runner]
+    E --> F[check-self-hosted-runner workflow]
+    F --> G[Build-and-deploy job on vm-gh-runner]
+    G --> H{Packer image exists?}
+    H -->|No| I[Packer build 01-basics]
+    H -->|Yes| J[Skip Packer build]
+    I --> K[Upload Packer log]
+    K --> L[Terraform apply 02-terraform]
+    J --> L
+    L --> M[Deploy vm-packer-nginx]
+    M --> N[Destroy application VM resources]
+    N --> O[Destroy self-hosted runner resources]
 ```
 
 The workflow selects directories by using `working-directory` in each step, so these steps do not need local `cd` commands:
@@ -139,14 +139,14 @@ Do not commit real subscription IDs, private keys, PATs, or environment-specific
 
 ## 3. Runner and VM deployment performed by the workflow
 
-The runner configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build` resource group and `vnet-packer-build` VNet. It:
+The runner configuration in `03-self-hosted-runner/` uses the existing `rg-packer-build` resource group and the VNet created by the bootstrap. It:
 
-- creates `snet-runner` (`10.60.2.0/24` by default) in the existing VNet;
-- expects `snet-packer-build` to already exist;
+- creates `snet-runner` (`10.60.2.0/24` by default) in `vnet-packer-build`;
+- uses the persistent `snet-packer-build` (`10.60.1.0/24`) for the Packer build;
 - places the runner VM in `snet-runner`; and
 - attaches both subnets to the NAT gateway used by the lab.
 
-Confirm that `10.60.2.0/24` is available and does not overlap any subnet in `vnet-packer-build`. Change `subnet_address_prefix` in `03-self-hosted-runner/terraform.tfvars` if another prefix is required.
+The workflow cleanup removes `snet-runner` and the NAT resources, but keeps the VNet and Packer subnet. Confirm that the `10.60.0.0/16` VNet range does not overlap networks connected to your Azure environment.
 
 Create `RUNNER_GITHUB_PAT` as a GitHub PAT with repository administration/runner registration permission (do not commit it). The workflow passes this PAT into runner VM cloud-init and Terraform state.
 
@@ -158,6 +158,7 @@ location             = "eastus"
 resource_group_name  = "rg-packer-build"
 vnet_name            = "vnet-packer-build"
 subnet_name          = "snet-runner"
+packer_subnet_name   = "snet-packer-build"
 subnet_address_prefix = "10.60.2.0/24"
 ssh_public_key_path  = "C:/path/to/your/id_ed25519.pub"
 ```

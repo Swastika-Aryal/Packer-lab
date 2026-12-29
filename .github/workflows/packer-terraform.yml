@@ -51,7 +51,7 @@ jobs:
           terraform_wrapper: false
 
       - name: Restore Terraform state bootstrap state
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
@@ -84,6 +84,14 @@ jobs:
           echo "resource_group=$STATE_RESOURCE_GROUP" >> "$GITHUB_OUTPUT"
           echo "storage_account=$STATE_STORAGE_ACCOUNT" >> "$GITHUB_OUTPUT"
           echo "container=$STATE_CONTAINER" >> "$GITHUB_OUTPUT"
+
+      - name: Save Terraform state bootstrap state
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
+          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Validate runner secrets
         shell: bash
@@ -178,6 +186,9 @@ jobs:
       ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      STATE_RESOURCE_GROUP: ${{ needs.deploy-self-hosted-runner.outputs.state_resource_group }}
+      STATE_STORAGE_ACCOUNT: ${{ needs.deploy-self-hosted-runner.outputs.state_storage_account }}
+      STATE_CONTAINER: ${{ needs.deploy-self-hosted-runner.outputs.state_container }}
 
     steps:
       - name: Checkout repository
@@ -233,33 +244,6 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-
-      - name: Restore Terraform state bootstrap state
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
-          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-terraform-state-bootstrap-
-
-      - name: Bootstrap Terraform state storage
-        working-directory: ${{ env.STATE_BOOTSTRAP_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          PRINCIPAL_OBJECT_ID=$(az ad sp show --id "$ARM_CLIENT_ID" --query id -o tsv)
-          test -n "$PRINCIPAL_OBJECT_ID"
-
-          terraform init -backend=false
-          terraform apply -auto-approve \
-            -var="subscription_id=$ARM_SUBSCRIPTION_ID" \
-            -var="principal_object_id=$PRINCIPAL_OBJECT_ID"
-
-          echo "STATE_RESOURCE_GROUP=$(terraform output -raw state_resource_group_name)" >> "$GITHUB_ENV"
-          echo "STATE_STORAGE_ACCOUNT=$(terraform output -raw state_storage_account_name)" >> "$GITHUB_ENV"
-          echo "STATE_CONTAINER=$(terraform output -raw state_container_name)" >> "$GITHUB_ENV"
 
       - name: Initialize Packer
         working-directory: ${{ env.PACKER_DIR }}
@@ -341,6 +325,7 @@ jobs:
           terraform apply \
             -auto-approve \
             -var-file="terraform.tfvars" \
+            -var="subscription_id=${ARM_SUBSCRIPTION_ID}" \
             -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}" \
             -var="image_name=${{ steps.packer_image.outputs.name }}"
 
@@ -415,6 +400,7 @@ jobs:
             -backend-config="use_azuread_auth=true"
           terraform destroy -auto-approve \
             -var-file="terraform.tfvars" \
+            -var="subscription_id=${ARM_SUBSCRIPTION_ID}" \
             -var="ssh_public_key_path=${CLEANUP_SSH_PUBLIC_KEY_PATH}" \
             -var="image_name=${IMAGE_NAME}"
 
