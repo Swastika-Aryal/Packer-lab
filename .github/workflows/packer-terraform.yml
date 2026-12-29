@@ -15,12 +15,23 @@ env:
   PACKER_DIR: "01-basics"
   TERRAFORM_DIR: "02-terraform"
   RUNNER_TERRAFORM_DIR: "03-self-hosted-runner"
+  STATE_BOOTSTRAP_DIR: "00-terraform-state"
 
 jobs:
   deploy-self-hosted-runner:
     name: Deploy and register self-hosted runner
     runs-on: ubuntu-latest
     environment: azure-deploy
+    outputs:
+      state_resource_group: ${{ steps.state_storage.outputs.resource_group }}
+      state_storage_account: ${{ steps.state_storage.outputs.storage_account }}
+      state_container: ${{ steps.state_storage.outputs.container }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
     steps:
       - name: Checkout repository
@@ -38,6 +49,41 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+
+      - name: Restore Terraform state bootstrap state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
+          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-terraform-state-bootstrap-
+
+      - name: Bootstrap Terraform state storage
+        id: state_storage
+        working-directory: ${{ env.STATE_BOOTSTRAP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRINCIPAL_OBJECT_ID=$(az ad sp show --id "$ARM_CLIENT_ID" --query id -o tsv)
+          test -n "$PRINCIPAL_OBJECT_ID"
+
+          terraform init -backend=false
+          terraform apply -auto-approve \
+            -var="subscription_id=$ARM_SUBSCRIPTION_ID" \
+            -var="principal_object_id=$PRINCIPAL_OBJECT_ID"
+
+          STATE_RESOURCE_GROUP=$(terraform output -raw state_resource_group_name)
+          STATE_STORAGE_ACCOUNT=$(terraform output -raw state_storage_account_name)
+          STATE_CONTAINER=$(terraform output -raw state_container_name)
+
+          echo "STATE_RESOURCE_GROUP=$STATE_RESOURCE_GROUP" >> "$GITHUB_ENV"
+          echo "STATE_STORAGE_ACCOUNT=$STATE_STORAGE_ACCOUNT" >> "$GITHUB_ENV"
+          echo "STATE_CONTAINER=$STATE_CONTAINER" >> "$GITHUB_ENV"
+          echo "resource_group=$STATE_RESOURCE_GROUP" >> "$GITHUB_OUTPUT"
+          echo "storage_account=$STATE_STORAGE_ACCOUNT" >> "$GITHUB_OUTPUT"
+          echo "container=$STATE_CONTAINER" >> "$GITHUB_OUTPUT"
 
       - name: Validate runner secrets
         shell: bash
@@ -64,7 +110,16 @@ jobs:
           TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
         run: |
           set -euo pipefail
-          terraform init -backend=false
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${STATE_CONTAINER}" \
+            -backend-config="key=packer-lab/runner.tfstate" \
+            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
+            -backend-config="tenant_id=${ARM_TENANT_ID}" \
+            -backend-config="client_id=${ARM_CLIENT_ID}" \
+            -backend-config="use_oidc=true" \
+            -backend-config="use_azuread_auth=true"
           terraform apply -auto-approve \
             -var="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
             -var="ssh_public_key_path=${RUNNER_SSH_PUBLIC_KEY_PATH}"
@@ -179,6 +234,33 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
+      - name: Restore Terraform state bootstrap state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
+            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
+          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-terraform-state-bootstrap-
+
+      - name: Bootstrap Terraform state storage
+        working-directory: ${{ env.STATE_BOOTSTRAP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRINCIPAL_OBJECT_ID=$(az ad sp show --id "$ARM_CLIENT_ID" --query id -o tsv)
+          test -n "$PRINCIPAL_OBJECT_ID"
+
+          terraform init -backend=false
+          terraform apply -auto-approve \
+            -var="subscription_id=$ARM_SUBSCRIPTION_ID" \
+            -var="principal_object_id=$PRINCIPAL_OBJECT_ID"
+
+          echo "STATE_RESOURCE_GROUP=$(terraform output -raw state_resource_group_name)" >> "$GITHUB_ENV"
+          echo "STATE_STORAGE_ACCOUNT=$(terraform output -raw state_storage_account_name)" >> "$GITHUB_ENV"
+          echo "STATE_CONTAINER=$(terraform output -raw state_container_name)" >> "$GITHUB_ENV"
+
       - name: Initialize Packer
         working-directory: ${{ env.PACKER_DIR }}
         if: steps.existing_image.outputs.exists == 'false'
@@ -229,7 +311,17 @@ jobs:
 
       - name: Initialize Terraform
         working-directory: ${{ env.TERRAFORM_DIR }}
-        run: terraform init -backend=false
+        run: |
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${STATE_CONTAINER}" \
+            -backend-config="key=packer-lab/application-vm.tfstate" \
+            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
+            -backend-config="tenant_id=${ARM_TENANT_ID}" \
+            -backend-config="client_id=${ARM_CLIENT_ID}" \
+            -backend-config="use_oidc=true" \
+            -backend-config="use_azuread_auth=true"
 
       - name: Terraform Apply
         working-directory: ${{ env.TERRAFORM_DIR }}
@@ -251,3 +343,99 @@ jobs:
             -var-file="terraform.tfvars" \
             -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}" \
             -var="image_name=${{ steps.packer_image.outputs.name }}"
+
+  destroy-test-resources:
+    name: Destroy test resources
+    needs:
+      - deploy-self-hosted-runner
+      - check-self-hosted-runner
+      - build-and-deploy
+    if: always()
+    runs-on: ubuntu-latest
+    environment: azure-deploy
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      STATE_RESOURCE_GROUP: ${{ needs.deploy-self-hosted-runner.outputs.state_resource_group }}
+      STATE_STORAGE_ACCOUNT: ${{ needs.deploy-self-hosted-runner.outputs.state_storage_account }}
+      STATE_CONTAINER: ${{ needs.deploy-self-hosted-runner.outputs.state_container }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login using OIDC
+        if: env.STATE_RESOURCE_GROUP != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up Terraform
+        if: env.STATE_RESOURCE_GROUP != ''
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Generate cleanup SSH public key
+        if: env.STATE_RESOURCE_GROUP != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/cleanup-admin"
+          echo "CLEANUP_SSH_PUBLIC_KEY_PATH=$RUNNER_TEMP/cleanup-admin.pub" >> "$GITHUB_ENV"
+
+      - name: Wait 5 minutes before cleanup
+        if: needs.build-and-deploy.result == 'success'
+        shell: bash
+        run: sleep 300
+
+      - name: Destroy application VM resources
+        if: always() && env.STATE_RESOURCE_GROUP != ''
+        working-directory: ${{ env.TERRAFORM_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' \
+            "../${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
+
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${STATE_CONTAINER}" \
+            -backend-config="key=packer-lab/application-vm.tfstate" \
+            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
+            -backend-config="tenant_id=${ARM_TENANT_ID}" \
+            -backend-config="client_id=${ARM_CLIENT_ID}" \
+            -backend-config="use_oidc=true" \
+            -backend-config="use_azuread_auth=true"
+          terraform destroy -auto-approve \
+            -var-file="terraform.tfvars" \
+            -var="ssh_public_key_path=${CLEANUP_SSH_PUBLIC_KEY_PATH}" \
+            -var="image_name=${IMAGE_NAME}"
+
+      - name: Destroy self-hosted runner resources
+        if: always() && env.STATE_RESOURCE_GROUP != ''
+        working-directory: ${{ env.RUNNER_TERRAFORM_DIR }}
+        shell: bash
+        env:
+          TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+          terraform init -reconfigure \
+            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${STATE_CONTAINER}" \
+            -backend-config="key=packer-lab/runner.tfstate" \
+            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
+            -backend-config="tenant_id=${ARM_TENANT_ID}" \
+            -backend-config="client_id=${ARM_CLIENT_ID}" \
+            -backend-config="use_oidc=true" \
+            -backend-config="use_azuread_auth=true"
+          terraform destroy -auto-approve \
+            -var="subscription_id=${ARM_SUBSCRIPTION_ID}" \
+            -var="ssh_public_key_path=${CLEANUP_SSH_PUBLIC_KEY_PATH}"

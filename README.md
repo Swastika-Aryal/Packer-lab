@@ -70,6 +70,10 @@ The workflow:
 3. Checks whether `img-ubuntu-nginx-generalized` already exists.
 4. Builds the Packer image from `01-basics/` if the image does not exist.
 5. Deploys `vm-packer-nginx` from `02-terraform/`.
+6. Waits five minutes after a successful deployment so you can inspect the resources.
+7. Runs a hosted-runner cleanup job that destroys the application VM and self-hosted runner Terraform resources, even if an earlier deployment job fails.
+
+The cleanup retains the Terraform state storage and Packer managed image so later workflow runs can reuse them. Existing resource groups, virtual networks, and subnets are not deleted.
 
 ### Workflow flow
 
@@ -90,6 +94,8 @@ flowchart TD
     M --> N[Terraform apply 02-terraform]
     L --> N
     N --> O[Deploy vm-packer-nginx]
+    O --> P[Destroy application VM resources]
+    P --> Q[Destroy self-hosted runner resources]
 ```
 
 The workflow selects directories by using `working-directory` in each step, so these steps do not need local `cd` commands:
