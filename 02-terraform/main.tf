@@ -67,7 +67,7 @@ resource "azurerm_network_security_group" "vm_nsg" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "22"
-    source_address_prefix      = "*"
+    source_address_prefix      = var.admin_source_ip
     destination_address_prefix = "*"
   }
 }
@@ -125,11 +125,4 @@ resource "azurerm_linux_virtual_machine" "vm" {
   )
 
   disable_password_authentication = true
-  connection {
-    type        = "ssh"
-    host        = azurerm_public_ip.vm_ip.ip_address
-    user        = var.admin_username
-    private_key = file(var.ssh_private_key_path)
-    timeout     = "5m"
-  }
 }

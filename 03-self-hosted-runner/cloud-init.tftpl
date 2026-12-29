@@ -1,0 +1,64 @@
+#!/bin/bash
+set -euo pipefail
+
+apt-get update -y
+DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq unzip libicu74 || \
+  DEBIAN_FRONTEND=noninteractive apt-get install -y libicu72
+
+# Azure CLI is required by azure/login@v2 and Packer Azure authentication.
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl apt-transport-https gnupg lsb-release
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://packages.microsoft.com/keys/microsoft.asc |
+  gpg --dearmor --yes -o /etc/apt/keyrings/microsoft.gpg
+chmod a+r /etc/apt/keyrings/microsoft.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli $(lsb_release -cs) main" \
+  > /etc/apt/sources.list.d/azure-cli.list
+apt-get update -y
+DEBIAN_FRONTEND=noninteractive apt-get install -y azure-cli
+
+PAT=$(printf '%s' '${github_pat_base64}' | base64 --decode)
+
+if [ -z "$${PAT}" ]; then
+  echo "GitHub PAT was not provided" >&2
+  exit 1
+fi
+
+RUNNER_USER="actionsrunner"
+id -u "$${RUNNER_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "$${RUNNER_USER}"
+
+REGISTRATION=$(curl -fsS -X POST \
+  -H "Accept: application/vnd.github+json" \
+  -H "Authorization: Bearer $${PAT}" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  "https://api.github.com/repos/${github_owner}/${github_repository}/actions/runners/registration-token")
+RUNNER_TOKEN=$(printf '%s' "$${REGISTRATION}" | jq -r '.token')
+
+if [ -z "$${RUNNER_TOKEN}" ] || [ "$${RUNNER_TOKEN}" = "null" ]; then
+  echo "GitHub runner registration-token request failed" >&2
+  exit 1
+fi
+
+RUNNER_URL=$(curl -fsSL \
+  -H "Accept: application/vnd.github+json" \
+  "https://api.github.com/repos/actions/runner/releases/latest" |
+  jq -r '.assets[] | select(.name | contains("linux-x64")) | select(.name | endswith(".tar.gz")) | .browser_download_url' |
+  head -n 1)
+
+install -d -o "$${RUNNER_USER}" -g "$${RUNNER_USER}" /opt/actions-runner
+cd /opt/actions-runner
+curl -fL "$${RUNNER_URL}" -o runner.tar.gz
+tar xzf runner.tar.gz
+rm runner.tar.gz
+chown -R "$${RUNNER_USER}:$${RUNNER_USER}" /opt/actions-runner
+
+runuser -u "$${RUNNER_USER}" -- ./config.sh \
+  --url "https://github.com/${github_owner}/${github_repository}" \
+  --token "$${RUNNER_TOKEN}" \
+  --name "${runner_name}" \
+  --labels "${runner_labels}" \
+  --work "_work" \
+  --replace \
+  --unattended
+
+./svc.sh install "$${RUNNER_USER}"
+./svc.sh start

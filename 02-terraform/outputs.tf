@@ -7,9 +7,29 @@ output "vm_public_ip" {
 }
 
 output "website_url" {
-  value = "https://swastika.packer.startsml.com"
+  value = "https://${var.website_hostname}"
 }
 
 output "packer_image_id" {
   value = data.azurerm_image.packer_image.id
+}
+
+output "subscription_id" {
+  value = var.subscription_id
+}
+
+output "resource_group_name" {
+  value = var.resource_group_name
+}
+
+output "location" {
+  value = var.location
+}
+
+output "vnet_name" {
+  value = var.vnet_name
+}
+
+output "packer_subnet_name" {
+  value = var.subnet_name
 }

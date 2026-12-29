@@ -3,15 +3,10 @@ subscription_id = "89d4fdd2-c376-4dc8-a461-fd467b017bcc"
 location            = "eastus"
 resource_group_name = "rg-packer-build"
 
-# Use the exact managed image name from Packer
-image_name = "img-ubuntu-nginx-generalized"
-
 vm_name = "vm-packer-nginx"
 vm_size = "Standard_B1s"
 
-admin_username = "azureuser"
-
-# Windows PowerShell path to your public SSH key
+admin_username      = "azureuser"
 ssh_public_key_path = "C:/Users/user/.ssh/id_ed25519.pub"
 
 # Your public IP followed by /32
