@@ -86,16 +86,9 @@ jobs:
               "$address" "$resource_id"
           }
 
-          STATE_RESOURCE_GROUP_NAME="rg-terraform-state"
           WORKLOAD_RESOURCE_GROUP_NAME="rg-packer-build"
           VNET_NAME="vnet-packer-build"
           PACKER_SUBNET_NAME="snet-packer-build"
-
-          if [ "$(az group exists --name "$STATE_RESOURCE_GROUP_NAME")" = "true" ]; then
-            import_if_unmanaged \
-              "azurerm_resource_group.state" \
-              "/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/${STATE_RESOURCE_GROUP_NAME}"
-          fi
 
           VNET_ID=$(az network vnet list \
             --resource-group "$WORKLOAD_RESOURCE_GROUP_NAME" \

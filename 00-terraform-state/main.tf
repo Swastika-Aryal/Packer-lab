@@ -4,13 +4,16 @@ resource "random_string" "state_suffix" {
   special = false
 }
 
-resource "azurerm_resource_group" "state" {
-  name     = var.state_resource_group_name
-  location = var.location
-}
-
 data "azurerm_resource_group" "workload" {
   name = var.workload_resource_group_name
+}
+
+removed {
+  from = azurerm_resource_group.state
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "azurerm_virtual_network" "workload" {
@@ -29,8 +32,8 @@ resource "azurerm_subnet" "packer" {
 
 resource "azurerm_storage_account" "state" {
   name                      = "packerlabtf${random_string.state_suffix.result}"
-  resource_group_name       = azurerm_resource_group.state.name
-  location                  = azurerm_resource_group.state.location
+  resource_group_name       = data.azurerm_resource_group.workload.name
+  location                  = data.azurerm_resource_group.workload.location
   account_kind              = "StorageV2"
   account_tier              = "Standard"
   account_replication_type  = "LRS"
@@ -42,8 +45,6 @@ resource "azurerm_storage_account" "state" {
       days = 7
     }
   }
-
-  depends_on = [azurerm_resource_group.state]
 }
 
 resource "azurerm_storage_container" "state" {

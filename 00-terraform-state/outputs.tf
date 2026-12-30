@@ -1,5 +1,5 @@
 output "state_resource_group_name" {
-  value = azurerm_resource_group.state.name
+  value = data.azurerm_resource_group.workload.name
 }
 
 output "state_storage_account_name" {

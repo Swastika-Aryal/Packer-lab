@@ -33,11 +33,6 @@ variable "packer_subnet_address_prefix" {
   default = "10.60.1.0/24"
 }
 
-variable "state_resource_group_name" {
-  type    = string
-  default = "rg-terraform-state"
-}
-
 variable "principal_object_id" {
   description = "Object ID of the Azure identity used by the pipeline"
   type        = string
