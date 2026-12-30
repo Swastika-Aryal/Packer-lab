@@ -86,6 +86,7 @@ jobs:
           echo "container=$STATE_CONTAINER" >> "$GITHUB_OUTPUT"
 
       - name: Save Terraform state bootstrap state
+        if: always() && hashFiles('00-terraform-state/terraform.tfstate') != ''
         uses: actions/cache/save@v4
         with:
           path: |
