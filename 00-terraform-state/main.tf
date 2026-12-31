@@ -16,6 +16,14 @@ removed {
   }
 }
 
+removed {
+  from = azurerm_role_assignment.state_blob_contributor
+
+  lifecycle {
+    destroy = false
+  }
+}
+
 resource "azurerm_virtual_network" "workload" {
   name                = var.vnet_name
   location            = var.location
@@ -51,12 +59,4 @@ resource "azurerm_storage_container" "state" {
   name                  = "tfstate"
   storage_account_id    = azurerm_storage_account.state.id
   container_access_type = "private"
-
-  depends_on = [azurerm_role_assignment.state_blob_contributor]
-}
-
-resource "azurerm_role_assignment" "state_blob_contributor" {
-  scope                = azurerm_storage_account.state.id
-  role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = var.principal_object_id
 }

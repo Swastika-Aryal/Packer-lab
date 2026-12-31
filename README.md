@@ -56,7 +56,7 @@ The Packer build uses Azure CLI authentication. Terraform's AzureRM provider is 
 
 The [Packer and Terraform workflow](.github/workflows/packer-terraform.yml) runs the lab on pushes to the `FLSHP-71-pkr-image` branch. It is the primary deployment path for this repository.
 
-Configure these GitHub repository or environment secrets before running it:
+Before running it, ensure the Azure identity used by GitHub Actions already has `Storage Blob Data Contributor` on the `rg-packer-build` resource group (or an equivalent scope covering the state storage account). This is required for remote state access; the pipeline no longer attempts to create that role assignment. Configure these GitHub repository or environment secrets:
 
 - `AZURE_CLIENT_ID`
 - `AZURE_TENANT_ID`
@@ -66,7 +66,7 @@ Configure these GitHub repository or environment secrets before running it:
 
 The workflow:
 
-1. Applies `00-terraform-state/` to create the remote state storage, persistent VNet, and Packer subnet.
+1. Applies `00-terraform-state/` to create the remote state storage, persistent VNet, and Packer subnet. The Azure identity used by the workflow must already have `Storage Blob Data Contributor` access at the workload resource group scope; the bootstrap does not create role assignments.
 2. Deploys the self-hosted runner from `03-self-hosted-runner/`, including its temporary runner subnet in that VNet.
 3. Waits for the runner to register and run its connectivity check.
 4. Checks whether `img-ubuntu-nginx-generalized` already exists.
@@ -166,6 +166,8 @@ ssh_public_key_path  = "C:/path/to/your/id_ed25519.pub"
 After runner registration and connectivity checks succeed, the workflow's `build-and-deploy` job runs on the self-hosted runner. It checks out the repository and uses `working-directory` to run Packer and Terraform from `01-basics/` and `02-terraform/`.
 
 The application VM is created from the Packer managed image and receives `website_hostname` through cloud-init. After apply, Terraform outputs include the VM name, public IP, Packer image ID, and a website URL. DNS for `swastika.packer.startsml.com` must resolve to the VM public IP; the VM NSG allows HTTP (80) and HTTPS (443), and SSH (22) only from `admin_source_ip`.
+
+Terraform also attaches an empty 4 GiB Standard SSD managed data disk to the application VM. Its size is configurable with `data_disk_size_gb` in `02-terraform/variables.tf`. Cloud-init initializes the disk with LVM, creates an ext4 filesystem, and mounts it at `/mnt/data`. The VM writes the mounted disk's `df -h` report to `/var/log/disk-usage.txt`; inspect it with `cat /var/log/disk-usage.txt` or run `df -h /mnt/data`.
 
 For private cross-subnet connectivity tests, run the included script on the runner VM:
 

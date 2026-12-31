@@ -66,8 +66,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PRINCIPAL_OBJECT_ID=$(az ad sp show --id "$ARM_CLIENT_ID" --query id -o tsv)
-          test -n "$PRINCIPAL_OBJECT_ID"
 
           terraform init -backend=false
 
@@ -82,7 +80,6 @@ jobs:
 
             terraform import \
               -var="subscription_id=$ARM_SUBSCRIPTION_ID" \
-              -var="principal_object_id=$PRINCIPAL_OBJECT_ID" \
               "$address" "$resource_id"
           }
 
@@ -108,8 +105,7 @@ jobs:
           fi
 
           terraform apply -auto-approve \
-            -var="subscription_id=$ARM_SUBSCRIPTION_ID" \
-            -var="principal_object_id=$PRINCIPAL_OBJECT_ID"
+            -var="subscription_id=$ARM_SUBSCRIPTION_ID"
 
           STATE_RESOURCE_GROUP=$(terraform output -raw state_resource_group_name)
           STATE_STORAGE_ACCOUNT=$(terraform output -raw state_storage_account_name)

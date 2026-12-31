@@ -33,6 +33,12 @@ variable "vm_size" {
   default     = "Standard_B1s"
 }
 
+variable "data_disk_size_gb" {
+  description = "Size of the VM's LVM data disk in GiB"
+  type        = number
+  default     = 4
+}
+
 variable "admin_username" {
   description = "Linux VM administrator username"
   type        = string

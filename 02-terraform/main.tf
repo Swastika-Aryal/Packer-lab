@@ -92,6 +92,23 @@ resource "azurerm_network_interface_security_group_association" "nsg_association
   network_security_group_id = azurerm_network_security_group.vm_nsg.id
 }
 
+# Create and attach a data disk for the application VM
+resource "azurerm_managed_disk" "data" {
+  name                 = "${var.vm_name}-data-disk"
+  location             = var.location
+  resource_group_name  = var.resource_group_name
+  storage_account_type = "StandardSSD_LRS"
+  create_option        = "Empty"
+  disk_size_gb         = var.data_disk_size_gb
+}
+
+resource "azurerm_virtual_machine_data_disk_attachment" "data" {
+  managed_disk_id    = azurerm_managed_disk.data.id
+  virtual_machine_id = azurerm_linux_virtual_machine.vm.id
+  lun                = 0
+  caching            = "ReadWrite"
+}
+
 # Create VM from the Packer managed image
 resource "azurerm_linux_virtual_machine" "vm" {
   name                = var.vm_name
@@ -117,12 +134,45 @@ resource "azurerm_linux_virtual_machine" "vm" {
   }
 
   source_image_id = data.azurerm_image.packer_image.id
-  custom_data = base64encode(<<-EOF
-    #cloud-config
-    runcmd:
-      - [bash, /usr/local/sbin/generate-certs.sh, "${var.website_hostname}"]
-  EOF
-  )
+  custom_data = base64encode("#cloud-config\n${yamlencode({
+    packages = ["lvm2"]
+    write_files = [
+      {
+        path        = "/usr/local/sbin/setup-data-disk.sh"
+        owner       = "root:root"
+        permissions = "0755"
+        content     = file("${path.module}/scripts/setup-data-disk.sh")
+      },
+      {
+        path        = "/etc/systemd/system/data-disk-setup.service"
+        owner       = "root:root"
+        permissions = "0644"
+        content     = <<-UNIT
+          [Unit]
+          Description=Initialize and mount the Azure data disk with LVM
+          After=network-online.target
+          Wants=network-online.target
+          StartLimitIntervalSec=0
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/setup-data-disk.sh
+          RemainAfterExit=yes
+          Restart=on-failure
+          RestartSec=30s
+
+          [Install]
+          WantedBy=multi-user.target
+        UNIT
+      }
+    ]
+    runcmd = [
+      ["bash", "/usr/local/sbin/generate-certs.sh", var.website_hostname],
+      ["systemctl", "daemon-reload"],
+      ["systemctl", "enable", "data-disk-setup.service"],
+      ["systemctl", "start", "--no-block", "data-disk-setup.service"]
+    ]
+  })}")
 
   disable_password_authentication = true
 }
