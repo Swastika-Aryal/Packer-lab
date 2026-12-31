@@ -4,7 +4,7 @@ This repository demonstrates an Azure lab that uses Packer to create a custom Ub
 
 ## Repository layout
 
-- `00-terraform-state/` - Bootstraps remote state storage and creates the persistent lab VNet and Packer subnet.
+- `00-terraform-state/` - Creates the persistent lab VNet and Packer subnet using local Terraform state.
 - `01-basics/` - Packer configuration for the Azure image.
   - `gen_ubuntu.pkr.hcl` - Azure ARM image build and provisioners.
   - `ubuntu-dev.pkrvars.hcl` - Packer values for the lab resources and source image.
@@ -56,7 +56,7 @@ The Packer build uses Azure CLI authentication. Terraform's AzureRM provider is 
 
 The [Packer and Terraform workflow](.github/workflows/packer-terraform.yml) runs the lab on pushes to the `FLSHP-71-pkr-image` branch. It is the primary deployment path for this repository.
 
-Before running it, ensure the Azure identity used by GitHub Actions already has `Storage Blob Data Contributor` on the `rg-packer-build` resource group (or an equivalent scope covering the state storage account). This is required for remote state access; the pipeline no longer attempts to create that role assignment. Configure these GitHub repository or environment secrets:
+Configure these GitHub repository or environment secrets:
 
 - `AZURE_CLIENT_ID`
 - `AZURE_TENANT_ID`
@@ -64,9 +64,11 @@ Before running it, ensure the Azure identity used by GitHub Actions already has 
 - `RUNNER_GITHUB_PAT`
 - `AZURE_SSH_PUBLIC_KEY`
 
+The workflow uses local Terraform state; it does not initialize or apply a remote backend. The network state is retained between workflow runs with GitHub Actions cache. Runner and application state are passed to cleanup as one-day artifacts; the runner state artifact is encrypted with `RUNNER_GITHUB_PAT`.
+
 The workflow:
 
-1. Applies `00-terraform-state/` to create the remote state storage, persistent VNet, and Packer subnet. The Azure identity used by the workflow must already have `Storage Blob Data Contributor` access at the workload resource group scope; the bootstrap does not create role assignments.
+1. Applies `00-terraform-state/` to create the persistent VNet and Packer subnet.
 2. Deploys the self-hosted runner from `03-self-hosted-runner/`, including its temporary runner subnet in that VNet.
 3. Waits for the runner to register and run its connectivity check.
 4. Checks whether `img-ubuntu-nginx-generalized` already exists.
@@ -75,14 +77,14 @@ The workflow:
 7. Waits five minutes after a successful deployment so you can inspect the resources.
 8. Runs a hosted-runner cleanup job that destroys the application VM and temporary runner Terraform resources, even if an earlier deployment job fails.
 
-The cleanup retains the Terraform state storage, VNet, Packer subnet, and Packer managed image so later workflow runs can reuse them. The temporary runner subnet is deleted; the existing workload resource group is not deleted.
+The cleanup retains the VNet, Packer subnet, and Packer managed image so later workflow runs can reuse them. The temporary runner subnet is deleted; the existing workload resource group is not deleted.
 
 ### Workflow flow
 
 ```mermaid
 flowchart TD
     A[Push to FLSHP-71-pkr-image] --> B[GitHub-hosted bootstrap job]
-    B --> C[Create state backend, VNet and Packer subnet]
+    B --> C[Create VNet and Packer subnet]
     C --> D[Terraform apply 03-self-hosted-runner]
     D --> E[Register vm-gh-runner]
     E --> F[check-self-hosted-runner workflow]
@@ -148,7 +150,7 @@ The runner configuration in `03-self-hosted-runner/` uses the existing `rg-packe
 
 The workflow cleanup removes `snet-runner` and the NAT resources, but keeps the VNet and Packer subnet. Confirm that the `10.60.0.0/16` VNet range does not overlap networks connected to your Azure environment.
 
-Create `RUNNER_GITHUB_PAT` as a GitHub PAT with repository administration/runner registration permission (do not commit it). The workflow passes this PAT into runner VM cloud-init and Terraform state.
+Create `RUNNER_GITHUB_PAT` as a GitHub PAT with repository administration/runner registration permission (do not commit it). The workflow passes this PAT into runner VM cloud-init; the runner Terraform state is encrypted with this PAT before it is uploaded as a short-lived cleanup artifact.
 
 The runner's `terraform.tfvars` should identify the existing VNet and define the runner subnet, for example:
 

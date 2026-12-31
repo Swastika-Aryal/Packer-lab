@@ -15,17 +15,13 @@ env:
   PACKER_DIR: "01-basics"
   TERRAFORM_DIR: "02-terraform"
   RUNNER_TERRAFORM_DIR: "03-self-hosted-runner"
-  STATE_BOOTSTRAP_DIR: "00-terraform-state"
+  NETWORK_TERRAFORM_DIR: "00-terraform-state"
 
 jobs:
   deploy-self-hosted-runner:
     name: Deploy and register self-hosted runner
     runs-on: ubuntu-latest
     environment: azure-deploy
-    outputs:
-      state_resource_group: ${{ steps.state_storage.outputs.resource_group }}
-      state_storage_account: ${{ steps.state_storage.outputs.storage_account }}
-      state_container: ${{ steps.state_storage.outputs.container }}
     env:
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -50,24 +46,23 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
-      - name: Restore Terraform state bootstrap state
+      - name: Restore local network Terraform state
         uses: actions/cache/restore@v4
         with:
           path: |
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
-          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ env.NETWORK_TERRAFORM_DIR }}/terraform.tfstate
+            ${{ env.NETWORK_TERRAFORM_DIR }}/terraform.tfstate.backup
+          key: ${{ runner.os }}-terraform-network-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-terraform-state-bootstrap-
+            ${{ runner.os }}-terraform-network-
 
-      - name: Bootstrap Terraform state storage
-        id: state_storage
-        working-directory: ${{ env.STATE_BOOTSTRAP_DIR }}
+      - name: Provision persistent VNet and Packer subnet
+        working-directory: ${{ env.NETWORK_TERRAFORM_DIR }}
         shell: bash
         run: |
           set -euo pipefail
 
-          terraform init -backend=false
+          terraform init -input=false
 
           import_if_unmanaged() {
             local address="$1"
@@ -107,25 +102,14 @@ jobs:
           terraform apply -auto-approve \
             -var="subscription_id=$ARM_SUBSCRIPTION_ID"
 
-          STATE_RESOURCE_GROUP=$(terraform output -raw state_resource_group_name)
-          STATE_STORAGE_ACCOUNT=$(terraform output -raw state_storage_account_name)
-          STATE_CONTAINER=$(terraform output -raw state_container_name)
-
-          echo "STATE_RESOURCE_GROUP=$STATE_RESOURCE_GROUP" >> "$GITHUB_ENV"
-          echo "STATE_STORAGE_ACCOUNT=$STATE_STORAGE_ACCOUNT" >> "$GITHUB_ENV"
-          echo "STATE_CONTAINER=$STATE_CONTAINER" >> "$GITHUB_ENV"
-          echo "resource_group=$STATE_RESOURCE_GROUP" >> "$GITHUB_OUTPUT"
-          echo "storage_account=$STATE_STORAGE_ACCOUNT" >> "$GITHUB_OUTPUT"
-          echo "container=$STATE_CONTAINER" >> "$GITHUB_OUTPUT"
-
-      - name: Save Terraform state bootstrap state
+      - name: Save local network Terraform state
         if: always() && hashFiles('00-terraform-state/terraform.tfstate') != ''
         uses: actions/cache/save@v4
         with:
           path: |
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate
-            ${{ env.STATE_BOOTSTRAP_DIR }}/terraform.tfstate.backup
-          key: ${{ runner.os }}-terraform-state-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ env.NETWORK_TERRAFORM_DIR }}/terraform.tfstate
+            ${{ env.NETWORK_TERRAFORM_DIR }}/terraform.tfstate.backup
+          key: ${{ runner.os }}-terraform-network-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Validate runner secrets
         shell: bash
@@ -152,19 +136,30 @@ jobs:
           TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
         run: |
           set -euo pipefail
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
-            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
-            -backend-config="container_name=${STATE_CONTAINER}" \
-            -backend-config="key=packer-lab/runner.tfstate" \
-            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
-            -backend-config="tenant_id=${ARM_TENANT_ID}" \
-            -backend-config="client_id=${ARM_CLIENT_ID}" \
-            -backend-config="use_oidc=true" \
-            -backend-config="use_azuread_auth=true"
+          terraform init -input=false
           terraform apply -auto-approve \
             -var="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
             -var="ssh_public_key_path=${RUNNER_SSH_PUBLIC_KEY_PATH}"
+
+      - name: Encrypt runner Terraform state for cleanup
+        if: always() && hashFiles('03-self-hosted-runner/terraform.tfstate') != ''
+        shell: bash
+        env:
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+          openssl enc -aes-256-cbc -pbkdf2 -salt \
+            -pass env:RUNNER_GITHUB_PAT \
+            -in 03-self-hosted-runner/terraform.tfstate \
+            -out 03-self-hosted-runner/terraform.tfstate.enc
+
+      - name: Upload encrypted runner Terraform state for cleanup
+        if: always() && hashFiles('03-self-hosted-runner/terraform.tfstate.enc') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-terraform-state-${{ github.run_attempt }}
+          path: 03-self-hosted-runner/terraform.tfstate.enc
+          retention-days: 1
 
       - name: Wait for runner registration
         shell: bash
@@ -220,9 +215,6 @@ jobs:
       ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      STATE_RESOURCE_GROUP: ${{ needs.deploy-self-hosted-runner.outputs.state_resource_group }}
-      STATE_STORAGE_ACCOUNT: ${{ needs.deploy-self-hosted-runner.outputs.state_storage_account }}
-      STATE_CONTAINER: ${{ needs.deploy-self-hosted-runner.outputs.state_container }}
 
     steps:
       - name: Checkout repository
@@ -329,17 +321,7 @@ jobs:
 
       - name: Initialize Terraform
         working-directory: ${{ env.TERRAFORM_DIR }}
-        run: |
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
-            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
-            -backend-config="container_name=${STATE_CONTAINER}" \
-            -backend-config="key=packer-lab/application-vm.tfstate" \
-            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
-            -backend-config="tenant_id=${ARM_TENANT_ID}" \
-            -backend-config="client_id=${ARM_CLIENT_ID}" \
-            -backend-config="use_oidc=true" \
-            -backend-config="use_azuread_auth=true"
+        run: terraform init -input=false
 
       - name: Terraform Apply
         working-directory: ${{ env.TERRAFORM_DIR }}
@@ -363,6 +345,14 @@ jobs:
             -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}" \
             -var="image_name=${{ steps.packer_image.outputs.name }}"
 
+      - name: Upload application Terraform state for cleanup
+        if: always() && hashFiles('02-terraform/terraform.tfstate') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-terraform-state-${{ github.run_attempt }}
+          path: 02-terraform/terraform.tfstate
+          retention-days: 1
+
   destroy-test-resources:
     name: Destroy test resources
     needs:
@@ -377,16 +367,51 @@ jobs:
       ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      STATE_RESOURCE_GROUP: ${{ needs.deploy-self-hosted-runner.outputs.state_resource_group }}
-      STATE_STORAGE_ACCOUNT: ${{ needs.deploy-self-hosted-runner.outputs.state_storage_account }}
-      STATE_CONTAINER: ${{ needs.deploy-self-hosted-runner.outputs.state_container }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Download runner Terraform state
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: runner-terraform-state-${{ github.run_attempt }}
+          path: ${{ env.RUNNER_TERRAFORM_DIR }}
+
+      - name: Download application Terraform state
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: application-terraform-state-${{ github.run_attempt }}
+          path: ${{ env.TERRAFORM_DIR }}
+
+      - name: Detect Terraform state files
+        id: state_files
+        shell: bash
+        env:
+          RUNNER_GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          if [ -f "${RUNNER_TERRAFORM_DIR}/terraform.tfstate.enc" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -salt \
+              -pass env:RUNNER_GITHUB_PAT \
+              -in "${RUNNER_TERRAFORM_DIR}/terraform.tfstate.enc" \
+              -out "${RUNNER_TERRAFORM_DIR}/terraform.tfstate"
+            rm "${RUNNER_TERRAFORM_DIR}/terraform.tfstate.enc"
+          fi
+          if [ -f "${RUNNER_TERRAFORM_DIR}/terraform.tfstate" ]; then
+            echo "runner=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "runner=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f "${TERRAFORM_DIR}/terraform.tfstate" ]; then
+            echo "application=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "application=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Azure Login using OIDC
-        if: env.STATE_RESOURCE_GROUP != ''
+        if: steps.state_files.outputs.runner == 'true' || steps.state_files.outputs.application == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -394,14 +419,14 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Set up Terraform
-        if: env.STATE_RESOURCE_GROUP != ''
+        if: steps.state_files.outputs.runner == 'true' || steps.state_files.outputs.application == 'true'
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
       - name: Generate cleanup SSH public key
-        if: env.STATE_RESOURCE_GROUP != ''
+        if: steps.state_files.outputs.runner == 'true' || steps.state_files.outputs.application == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -414,7 +439,7 @@ jobs:
         run: sleep 300
 
       - name: Destroy application VM resources
-        if: always() && env.STATE_RESOURCE_GROUP != ''
+        if: always() && steps.state_files.outputs.application == 'true'
         working-directory: ${{ env.TERRAFORM_DIR }}
         shell: bash
         run: |
@@ -422,16 +447,7 @@ jobs:
           IMAGE_NAME=$(grep -E '^managed_image_name[[:space:]]*=' \
             "../${PACKER_DIR}/ubuntu-dev.pkrvars.hcl" | cut -d '"' -f 2)
 
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
-            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
-            -backend-config="container_name=${STATE_CONTAINER}" \
-            -backend-config="key=packer-lab/application-vm.tfstate" \
-            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
-            -backend-config="tenant_id=${ARM_TENANT_ID}" \
-            -backend-config="client_id=${ARM_CLIENT_ID}" \
-            -backend-config="use_oidc=true" \
-            -backend-config="use_azuread_auth=true"
+          terraform init -input=false
           terraform destroy -auto-approve \
             -var-file="terraform.tfvars" \
             -var="subscription_id=${ARM_SUBSCRIPTION_ID}" \
@@ -439,23 +455,14 @@ jobs:
             -var="image_name=${IMAGE_NAME}"
 
       - name: Destroy self-hosted runner resources
-        if: always() && env.STATE_RESOURCE_GROUP != ''
+        if: always() && steps.state_files.outputs.runner == 'true'
         working-directory: ${{ env.RUNNER_TERRAFORM_DIR }}
         shell: bash
         env:
           TF_VAR_github_pat: ${{ secrets.RUNNER_GITHUB_PAT }}
         run: |
           set -euo pipefail
-          terraform init -reconfigure \
-            -backend-config="resource_group_name=${STATE_RESOURCE_GROUP}" \
-            -backend-config="storage_account_name=${STATE_STORAGE_ACCOUNT}" \
-            -backend-config="container_name=${STATE_CONTAINER}" \
-            -backend-config="key=packer-lab/runner.tfstate" \
-            -backend-config="subscription_id=${ARM_SUBSCRIPTION_ID}" \
-            -backend-config="tenant_id=${ARM_TENANT_ID}" \
-            -backend-config="client_id=${ARM_CLIENT_ID}" \
-            -backend-config="use_oidc=true" \
-            -backend-config="use_azuread_auth=true"
+          terraform init -input=false
           terraform destroy -auto-approve \
             -var="subscription_id=${ARM_SUBSCRIPTION_ID}" \
             -var="ssh_public_key_path=${CLEANUP_SSH_PUBLIC_KEY_PATH}"
