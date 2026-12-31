@@ -169,7 +169,7 @@ After runner registration and connectivity checks succeed, the workflow's `build
 
 The application VM is created from the Packer managed image and receives `website_hostname` through cloud-init. After apply, Terraform outputs include the VM name, public IP, Packer image ID, and a website URL. DNS for `swastika.packer.startsml.com` must resolve to the VM public IP; the VM NSG allows HTTP (80) and HTTPS (443), and SSH (22) only from `admin_source_ip`.
 
-Terraform also attaches an empty 4 GiB Standard SSD managed data disk to the application VM. Its size is configurable with `data_disk_size_gb` in `02-terraform/variables.tf`. Cloud-init initializes the disk with LVM, creates an ext4 filesystem, and mounts it at `/mnt/data`. The VM writes the mounted disk's `df -h` report to `/var/log/disk-usage.txt`; inspect it with `cat /var/log/disk-usage.txt` or run `df -h /mnt/data`.
+Terraform also attaches an empty 4 GiB Standard SSD managed data disk to the application VM. Its size is configurable with `data_disk_size_gb` in `02-terraform/variables.tf`. Cloud-init initializes the disk with LVM, creates an ext4 filesystem, and mounts it at `/mnt/data`. The deployment workflow reports Azure disk size/SKU, block devices, mount status, and filesystem usage in the run log and step summary, and uploads `data-disk-report.txt` as a seven-day workflow artifact. It fails the disk check if the mount or usage report is missing. On the VM, inspect the report with `cat /var/log/disk-usage.txt` or run `df -h /mnt/data`.
 
 For private cross-subnet connectivity tests, run the included script on the runner VM:
 

@@ -345,6 +345,72 @@ jobs:
             -var="ssh_public_key_path=${SSH_PUBLIC_KEY_FILE}" \
             -var="image_name=${{ steps.packer_image.outputs.name }}"
 
+      - name: Report data disk status
+        shell: bash
+        run: |
+          set -euo pipefail
+          RESOURCE_GROUP=$(grep -E '^resource_group_name[[:space:]]*=' \
+            "${TERRAFORM_DIR}/terraform.tfvars" | cut -d '"' -f 2)
+          VM_NAME=$(grep -E '^vm_name[[:space:]]*=' \
+            "${TERRAFORM_DIR}/terraform.tfvars" | cut -d '"' -f 2)
+          DISK_NAME="${VM_NAME}-data-disk"
+          REPORT_FILE="${TERRAFORM_DIR}/data-disk-report.txt"
+
+          DISK_INFO=$(az disk show \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$DISK_NAME" \
+            --query '{Name:name, SizeGiB:diskSizeGb, SKU:sku.name}' \
+            --output json)
+          printf 'Azure data disk\n%s\n\n' "$DISK_INFO" |
+            tee "$REPORT_FILE" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+          DISK_REPORT=$(az vm run-command invoke \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$VM_NAME" \
+            --command-id RunShellScript \
+            --scripts 'set -euo pipefail
+          for attempt in $(seq 1 18); do
+              if mountpoint --quiet /mnt/data && [ -f /var/log/disk-usage.txt ]; then
+                break
+              fi
+            sleep 10
+          done
+
+          echo "=== Block devices ==="
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
+          echo "=== Disk setup service ==="
+          systemctl status data-disk-setup.service --no-pager || true
+
+          if ! mountpoint --quiet /mnt/data || [ ! -f /var/log/disk-usage.txt ]; then
+            journalctl -u data-disk-setup.service -n 100 --no-pager || true
+            echo "Data disk did not mount at /mnt/data or its usage report is missing." >&2
+            exit 1
+          fi
+
+          echo "=== Mounted filesystem ==="
+          df -hT /mnt/data
+          echo "=== Disk usage report ==="
+          cat /var/log/disk-usage.txt
+          echo "DATA_DISK_CHECK_PASSED"' \
+            --query 'value[0].message' \
+            --output tsv)
+          printf 'VM disk status\n%s\n' "$DISK_REPORT" |
+            tee -a "$REPORT_FILE" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          if ! grep -Fq "DATA_DISK_CHECK_PASSED" <<< "$DISK_REPORT"; then
+            echo "Azure Run Command did not confirm the data disk check." >&2
+            exit 1
+          fi
+
+      - name: Upload data disk report
+        if: always() && hashFiles('02-terraform/data-disk-report.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-disk-report-${{ github.run_attempt }}
+          path: 02-terraform/data-disk-report.txt
+          retention-days: 7
+
       - name: Upload application Terraform state for cleanup
         if: always() && hashFiles('02-terraform/terraform.tfstate') != ''
         uses: actions/upload-artifact@v4
