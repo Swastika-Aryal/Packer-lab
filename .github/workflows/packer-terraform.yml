@@ -356,11 +356,18 @@ jobs:
           DISK_NAME="${VM_NAME}-data-disk"
           REPORT_FILE="${TERRAFORM_DIR}/data-disk-report.txt"
 
-          DISK_INFO=$(az disk show \
+          DISK_JSON=$(az disk show \
             --resource-group "$RESOURCE_GROUP" \
             --name "$DISK_NAME" \
-            --query '{Name:name, SizeGiB:diskSizeGb, SKU:sku.name}' \
             --output json)
+          DISK_SIZE_GIB=$(printf '%s' "$DISK_JSON" |
+            jq -r '.diskSizeGb // .diskSizeGB // empty')
+          if [ -z "$DISK_SIZE_GIB" ]; then
+            echo "Could not read the managed disk size from Azure." >&2
+            exit 1
+          fi
+          DISK_INFO=$(printf '%s' "$DISK_JSON" |
+            jq -c '{Name: .name, SizeGiB: (.diskSizeGb // .diskSizeGB), SKU: .sku.name}')
           printf 'Azure data disk\n%s\n\n' "$DISK_INFO" |
             tee "$REPORT_FILE" |
             tee -a "$GITHUB_STEP_SUMMARY"
@@ -369,7 +376,7 @@ jobs:
             --resource-group "$RESOURCE_GROUP" \
             --name "$VM_NAME" \
             --command-id RunShellScript \
-            --scripts 'set -euo pipefail
+            --scripts 'set -eu
           for attempt in $(seq 1 18); do
               if mountpoint --quiet /mnt/data && [ -f /var/log/disk-usage.txt ]; then
                 break
